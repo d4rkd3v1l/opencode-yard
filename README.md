@@ -52,11 +52,11 @@ ocx config diff     # how it differs from the template
 ocx config reset    # copy the template back (asks first)
 ```
 
-Baseline rules that apply to every project are in `templates/managed.json`. They are mounted read-only at `/etc/opencode/opencode.json`, so the project copy can't remove them. They ask before `rm`, `git reset --hard` and `git clean`, and deny `git push`.
+Baseline rules that apply to every project are in `templates/managed.json`. They are mounted read-only at `/etc/opencode/opencode.json`, so the project copy can't remove them. `git push` is denied by policy. `rm`, `git reset --hard` and `git clean` ask first. The ask rules are guardrails, not a hard boundary: a creative command can get past a pattern.
 
 Other host-side files, in `~/.config/ocx/`:
 
-- `profiles/locked/allowlist`: hostnames the locked profile may reach, one regex per line, e.g. `^api\.example\.com$`. The proxy restarts on each locked run, so changes apply then.
+- `profiles/locked/allowlist`: hostnames the locked profile may reach, one regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all locked projects and keeps running between runs, so allowlist changes apply after `podman rm -f ocx-proxy`.
 - `locked-dns`: optional DNS server for the proxy, if the host's resolver is not suitable.
 
 Seeds are copied only when the target is missing. Edit `templates/` in the repo to change defaults for new projects.
@@ -65,8 +65,9 @@ Seeds are copied only when the target is missing. Edit `templates/` in the repo 
 
 - The container runs read-only with all capabilities dropped and no privilege escalation.
 - Only the project folder and a per-project state folder are writable, plus `/tmp`.
+- `.git/hooks` is mounted read-only, so the agent can't add a hook that runs on your host. `.git/config` is still writable, so review git changes before running them on the host.
 - The locked profile has no route to the internet except through the proxy. The proxy only forwards `CONNECT` to port 443 for allowlisted hosts. The network is the real boundary.
-- The baseline rules are read-only and outrank the project copy.
+- The `git push` policy is read from the baseline file, which a project cannot remove.
 
 ## Notes
 

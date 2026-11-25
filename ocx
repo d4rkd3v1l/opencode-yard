@@ -280,6 +280,9 @@ def ensure_locked_network():
 
 def ensure_proxy(profile_dir):
     allowlist = profile_dir / "allowlist"
+    state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", PROXY_NAME], capture_output=True, text=True)
+    if state.stdout.strip() == "true":
+        return
     if subprocess.run(["podman", "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
         info(f"building {PROXY_IMAGE} (one-time)")
         if subprocess.run(["podman", "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
@@ -346,8 +349,11 @@ def main():
         "--network", LOCKED_NETWORK,
         "-e", f"HTTPS_PROXY={PROXY_URL}", "-e", f"https_proxy={PROXY_URL}",
         "-e", f"HTTP_PROXY={PROXY_URL}", "-e", f"http_proxy={PROXY_URL}",
-        "-e", "NO_PROXY=localhost,127.0.0.1", "-e", "no_proxy=localhost,127.0.0.1",
+        "-e", "NO_PROXY=localhost,127.0.0.1,::1", "-e", "no_proxy=localhost,127.0.0.1,::1",
     ] if locked else []
+
+    hooks = cwd / ".git" / "hooks"
+    hooks_mount = ["-v", f"{hooks}:/workspace/.git/hooks:ro,z"] if hooks.is_dir() else []
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
@@ -357,12 +363,13 @@ def main():
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
-        "-v", f"{cwd}:/workspace:Z",
+        "-v", f"{cwd}:/workspace:z",
+        *hooks_mount,
         "-w", "/workspace",
         "-e", f"OCX_PROFILE={profile}",
         *(["-e", f"PS1=(ocx:{profile}) \\w # "] if shell else []),
         *proxy_env,
-        "-v", f"{home}:/root:Z",
+        "-v", f"{home}:/root:z",
         "-v", f"{TEMPLATES / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         "--entrypoint", "sh" if shell else "/usr/local/bin/opencode",
         LOCAL_IMAGE,
