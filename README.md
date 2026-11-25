@@ -81,7 +81,8 @@ Other host-side files, in `~/.config/ocx/`:
   session still running, so restart when none is mid-task.
 - `profiles/isolated/dns`: optional DNS server for the proxy, one IP address,
   if the host's resolver is not suitable. Seeded with comments only, so the
-  host resolver is used by default.
+  host resolver is used by default. Restart with `podman rm -f ocx-proxy`
+  after editing.
 
 Seeds are copied only when the target is missing. Edit `templates/` in the
 repo to change defaults for new projects.
