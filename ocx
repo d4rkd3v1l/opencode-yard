@@ -30,8 +30,10 @@ LOCAL_IMAGE = f"ocx-opencode:{OPENCODE_VERSION}"
 DOCKERFILE = f"FROM {BASE_IMAGE}\nRUN apk add --no-cache git openssh-client curl\n"
 PROXY_IMAGE = "ocx-tinyproxy:1"
 PROXY_NAME = "ocx-proxy"
-PROXY_URL = f"http://{PROXY_NAME}:8888"
-LOCKED_NETWORK = "ocx-locked"
+PROXY_IP = "10.250.250.2"
+PROXY_URL = f"http://{PROXY_IP}:8888"
+LOCKED_NETWORK = "ocx-isolated"
+LOCKED_SUBNET = "10.250.250.0/24"
 LOCKED_DNS = "1.1.1.1"
 PROXY_DOCKERFILE = 'FROM alpine:3.24\nRUN apk add --no-cache tinyproxy\nCOPY tinyproxy.conf /etc/tinyproxy/tinyproxy.conf\nCMD ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]\n'
 PROXY_CONF = """\
@@ -134,7 +136,7 @@ def ensure_image(engine):
 def ensure_locked_network(engine):
     if subprocess.run([engine, "network", "inspect", LOCKED_NETWORK], capture_output=True).returncode == 0:
         return
-    if subprocess.run([engine, "network", "create", "--internal", LOCKED_NETWORK]).returncode != 0:
+    if subprocess.run([engine, "network", "create", "--internal", "--disable-dns", "--subnet", LOCKED_SUBNET, LOCKED_NETWORK]).returncode != 0:
         die(f"could not create internal network {LOCKED_NETWORK}")
 
 
@@ -163,7 +165,7 @@ def ensure_proxy(engine):
     ])
     if run.returncode != 0:
         die("could not start proxy container")
-    if subprocess.run([engine, "network", "connect", LOCKED_NETWORK, PROXY_NAME]).returncode != 0:
+    if subprocess.run([engine, "network", "connect", "--ip", PROXY_IP, LOCKED_NETWORK, PROXY_NAME]).returncode != 0:
         die(f"could not connect {PROXY_NAME} to {LOCKED_NETWORK}")
 
 
