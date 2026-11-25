@@ -10,14 +10,14 @@ Run OpenCode in a container, scoped to the current project folder.
 ## Setup
 
 ```sh
-git clone <this repo> ~/Development/ocx
-ln -s ~/Development/ocx/ocx ~/.local/bin/ocx   # or any directory on your PATH
+git clone <this repo> <ocx-dir>
+ln -s <ocx-dir>/ocx ~/.local/bin/ocx   # or any directory on your PATH
 ```
 
 ## Usage
 
 ```sh
-cd ~/Development/some-project
+cd <your-project>
 ocx                    # OpenCode TUI for this folder
 ocx shell              # sh in the same container
 ocx -- run "explain"   # pass arguments to opencode
@@ -29,7 +29,7 @@ The first run in a folder asks for a profile. Change it later with:
 ```sh
 ocx profile show
 ocx profile set open
-ocx profile set locked
+ocx profile set isolated
 ocx profile list
 ```
 
@@ -38,9 +38,18 @@ Use `ocx --profile <name>` to override the saved profile for one run.
 ## Profiles
 
 - **open:** full network access.
-- **locked:** no direct internet. The agent can only reach hosts on the
+- **isolated:** no direct internet. The agent can only reach hosts on the
   allowlist, through a proxy container. Web search and fetch fail unless
   their hosts are allowlisted.
+
+The isolated allowlist must include your model provider's API host, or the
+agent can't reply. It also needs `registry.npmjs.org`, because plugins listed
+in the config are installed from npm on first run. The default allowlist has
+only the npm registry, so add your provider's host before using the isolated
+profile.
+
+A folder saved with an unknown profile name (for example `locked` from an
+older version) asks again on its next run.
 
 Projects outside `$HOME`, `$HOME` itself, and dot-directories under `$HOME`
 are refused. Override with `-f`.
@@ -59,18 +68,20 @@ ocx config reset    # copy the template back (asks first)
 
 Baseline rules that apply to every project are in `templates/managed.json`.
 They are mounted read-only at `/etc/opencode/opencode.json`, so the project
-copy can't remove them. `git push` is denied by policy. `rm`,
-`git reset --hard` and `git clean` ask first. The ask rules are guardrails,
-not a hard boundary: a creative command can get past a pattern.
+copy can't remove them. `git push` is denied and `rm`, `git reset --hard` and
+`git clean` ask first. These are guardrails, not a boundary: a creative
+command can get past a pattern.
 
 Other host-side files, in `~/.config/ocx/`:
 
-- `profiles/locked/allowlist`: hostnames the locked profile may reach, one
+- `profiles/isolated/allowlist`: hostnames the isolated profile may reach, one
   regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all
-  locked projects and keeps running between runs, so allowlist changes apply
-  after `podman rm -f ocx-proxy`.
-- `locked-dns`: optional DNS server for the proxy, if the host's resolver is
-  not suitable.
+  isolated projects and keeps running between runs, so allowlist changes apply
+  only after `podman rm -f ocx-proxy`. That drops connections for any isolated
+  session still running, so restart when none is mid-task.
+- `profiles/isolated/dns`: optional DNS server for the proxy, one IP address,
+  if the host's resolver is not suitable. Seeded with comments only, so the
+  host resolver is used by default.
 
 Seeds are copied only when the target is missing. Edit `templates/` in the
 repo to change defaults for new projects.
@@ -81,14 +92,21 @@ repo to change defaults for new projects.
   escalation.
 - Only the project folder and a per-project state folder are writable, plus
   `/tmp`.
-- `.git/hooks` is mounted read-only, so the agent can't add a hook that runs
-  on your host. `.git/config` is still writable, so review git changes before
-  running them on the host.
-- The locked profile has no route to the internet except through the proxy.
-  The proxy only forwards `CONNECT` to port 443 for allowlisted hosts. The
-  network is the real boundary.
-- The `git push` policy is read from the baseline file, which a project cannot
-  remove.
+- The agent can write anything in the project folder, including `.git/config`
+  and `.git/hooks`. Review git config and hooks before running git on the host.
+- **Network is the only hard boundary, and only in isolated.** The isolated
+  profile has no route to the internet except through the proxy. The proxy
+  only forwards `CONNECT` to port 443 for allowlisted hosts. The open profile
+  has full network access, so anything in the project folder can leave the
+  machine.
+- All isolated projects share the `ocx-isolated` network, so one project's
+  containers can reach another's.
+- The `git push` deny and the `rm` / `git reset --hard` / `git clean` ask
+  rules are guardrails, not a boundary. They are read from the baseline file,
+  which a project cannot remove, but a creative command can get past a
+  pattern.
+- Anything in the project folder is visible to the agent, including secrets
+  such as a token in a remote URL in `.git/config` or a `.env` file.
 
 ## Notes
 

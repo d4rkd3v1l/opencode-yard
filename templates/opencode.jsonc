@@ -1,6 +1,6 @@
 {
-  "$schema": "https://opencode.ai/config.json",
+  "$schema": "https://opencode.ai/v2/config.json",
   "plugins": [
-    "@dietrichgebert/ponytail",
-  ],
+    "@dietrichgebert/ponytail@5.3.3"
+  ]
 }

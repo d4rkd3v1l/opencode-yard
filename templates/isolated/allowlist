@@ -1,0 +1,2 @@
+# npm registry, needed to install plugins listed in opencode.jsonc
+^registry\.npmjs\.org$

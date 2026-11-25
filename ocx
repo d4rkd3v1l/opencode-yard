@@ -13,7 +13,7 @@
 Images and templates live beside this script: images/ and templates/.
 Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
 Per-project profile:          ~/.local/share/ocx/<name>-<hash>.profile
-Profiles and locked allowlist (host only): ~/.config/ocx/profiles/<name>/
+Profiles and isolated allowlist (host only): ~/.config/ocx/profiles/<name>/
 Baseline rules, read-only:    templates/managed.json, mounted at /etc/opencode
 
 Colours are used on a terminal; set NO_COLOR to turn them off.
@@ -35,17 +35,18 @@ IMAGES = ROOT / "images"
 TEMPLATES = ROOT / "templates"
 
 OPENCODE_VERSION = "2.4.1"
+OPENCODE_DIGEST = "sha256:10e340e3e86d7b23e95cd9960f5a934beae8a87593d7398b5629b6112ed1fc63"
 LOCAL_IMAGE = f"ocx-opencode:{OPENCODE_VERSION}"
 PROXY_IMAGE = "ocx-tinyproxy:1"
 PROXY_NAME = "ocx-proxy"
 PROXY_IP = "10.250.250.2"
 PROXY_URL = f"http://{PROXY_IP}:8888"
-LOCKED_NETWORK = "ocx-isolated"
-LOCKED_SUBNET = "10.250.250.0/24"
+ISOLATED_NETWORK = "ocx-isolated"
+ISOLATED_SUBNET = "10.250.250.0/24"
 
 PROFILES = {
     "open": "full network access",
-    "locked": "internet only through the allowlisted proxy",
+    "isolated": "network access only through proxy",
 }
 
 CONFIG_ROOT = Path.home() / ".config" / "ocx"
@@ -164,7 +165,7 @@ def resolve_profile(slug, args):
         if saved and saved != args.profile:
             warn(f"one-off profile {args.profile} (saved for this folder: {saved})")
         return args.profile
-    if saved:
+    if saved in PROFILES:
         return saved
     if args.dry_run or not sys.stdin.isatty():
         die("no profile set for this folder; run 'ocx profile set <name>' or pass --profile")
@@ -182,14 +183,7 @@ def resolve_profile(slug, args):
 
 
 def announce_profile(profile):
-    if profile == "locked":
-        box([
-            "PROFILE: LOCKED",
-            "no direct internet access",
-            "only allowlisted hosts, through the proxy",
-        ], YELLOW)
-    else:
-        box([f"PROFILE: {profile.upper()}", PROFILES[profile]], GREEN)
+    box([f"PROFILE: {profile.upper()} - {PROFILES[profile]}"], YELLOW if profile == "isolated" else GREEN)
 
 
 def profile_command(words, cwd):
@@ -203,7 +197,7 @@ def profile_command(words, cwd):
         save_profile(slug, words[1])
         info(f"profile for {cwd} set to {words[1]}")
     else:
-        die("usage: ocx profile [show | list | set <open|locked>]")
+        die("usage: ocx profile [show | list | set <open|isolated>]")
 
 
 def config_command(words, cwd):
@@ -247,35 +241,31 @@ def config_command(words, cwd):
         die("usage: ocx config [path | diff | reset]")
 
 
-def ensure_profile_dir(name):
-    d = PROFILE_ROOT / name
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
 def ensure_image():
     if subprocess.run(["podman", "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
         return
     info(f"building {LOCAL_IMAGE} (one-time)")
-    build = ["podman", "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
+    build = ["podman", "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
     if subprocess.run(build).returncode != 0:
         die("image build failed")
 
 
-def ensure_locked_profile():
-    d = ensure_profile_dir("locked")
-    allowlist = d / "allowlist"
-    if not allowlist.exists():
-        allowlist.write_text(template("locked", "allowlist"))
-        info(f"created {allowlist}")
+def ensure_isolated_profile():
+    d = PROFILE_ROOT / "isolated"
+    d.mkdir(parents=True, exist_ok=True)
+    for name in ("allowlist", "dns"):
+        f = d / name
+        if not f.exists():
+            f.write_text(template("isolated", name))
+            info(f"created {f}")
     return d
 
 
-def ensure_locked_network():
-    if subprocess.run(["podman", "network", "inspect", LOCKED_NETWORK], capture_output=True).returncode == 0:
+def ensure_isolated_network():
+    if subprocess.run(["podman", "network", "inspect", ISOLATED_NETWORK], capture_output=True).returncode == 0:
         return
-    if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", "--subnet", LOCKED_SUBNET, LOCKED_NETWORK]).returncode != 0:
-        die(f"could not create internal network {LOCKED_NETWORK}")
+    if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", "--subnet", ISOLATED_SUBNET, ISOLATED_NETWORK]).returncode != 0:
+        die(f"could not create internal network {ISOLATED_NETWORK}")
 
 
 def ensure_proxy(profile_dir):
@@ -288,10 +278,8 @@ def ensure_proxy(profile_dir):
         if subprocess.run(["podman", "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
             die("proxy image build failed")
     subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
-    dns = []
-    dns_override = CONFIG_ROOT / "locked-dns"
-    if dns_override.exists() and dns_override.read_text().strip():
-        dns = ["--dns", dns_override.read_text().strip()]
+    servers = [line.split("#")[0].strip() for line in (profile_dir / "dns").read_text().splitlines() if line.split("#")[0].strip()]
+    dns = ["--dns", servers[0]] if servers else []
     run = subprocess.run([
         "podman", "run", "-d", "--name", PROXY_NAME,
         "--network", "podman",
@@ -303,8 +291,9 @@ def ensure_proxy(profile_dir):
     ])
     if run.returncode != 0:
         die("could not start proxy container")
-    if subprocess.run(["podman", "network", "connect", "--ip", PROXY_IP, LOCKED_NETWORK, PROXY_NAME]).returncode != 0:
-        die(f"could not connect {PROXY_NAME} to {LOCKED_NETWORK}")
+    if subprocess.run(["podman", "network", "connect", "--ip", PROXY_IP, ISOLATED_NETWORK, PROXY_NAME]).returncode != 0:
+        subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
+        die(f"could not connect {PROXY_NAME} to {ISOLATED_NETWORK}")
 
 
 def main():
@@ -325,7 +314,7 @@ def main():
     home = project_home(slug)
     shell = args.command == "shell"
     profile = resolve_profile(slug, args)
-    locked = profile == "locked"
+    isolated = profile == "isolated"
     announce_profile(profile)
 
     if not args.dry_run:
@@ -340,31 +329,26 @@ def main():
             copy.write_text(template("opencode.jsonc"))
             info(f"created {copy}")
         ensure_image()
-        if locked:
-            profile_dir = ensure_locked_profile()
-            ensure_locked_network()
+        if isolated:
+            profile_dir = ensure_isolated_profile()
+            ensure_isolated_network()
             ensure_proxy(profile_dir)
 
     proxy_env = [
-        "--network", LOCKED_NETWORK,
+        "--network", ISOLATED_NETWORK,
         "-e", f"HTTPS_PROXY={PROXY_URL}", "-e", f"https_proxy={PROXY_URL}",
         "-e", f"HTTP_PROXY={PROXY_URL}", "-e", f"http_proxy={PROXY_URL}",
         "-e", "NO_PROXY=localhost,127.0.0.1,::1", "-e", "no_proxy=localhost,127.0.0.1,::1",
-    ] if locked else []
-
-    hooks = cwd / ".git" / "hooks"
-    hooks_mount = ["-v", f"{hooks}:/workspace/.git/hooks:ro,z"] if hooks.is_dir() else []
+    ] if isolated else []
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
         "podman", "run", "--rm", "--init", *tty,
-        "--name", f"ocx-{slug}" + ("-shell" if shell else ""),
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
         "-v", f"{cwd}:/workspace:z",
-        *hooks_mount,
         "-w", "/workspace",
         "-e", f"OCX_PROFILE={profile}",
         *(["-e", f"PS1=(ocx:{profile}) \\w # "] if shell else []),

@@ -1,3 +1,4 @@
 ARG OPENCODE_VERSION
-FROM ghcr.io/anomalyco/opencode:${OPENCODE_VERSION}
-RUN apk add --no-cache git openssh-client curl
+ARG OPENCODE_DIGEST
+FROM ghcr.io/anomalyco/opencode:${OPENCODE_VERSION}@${OPENCODE_DIGEST}
+RUN apk add --no-cache git curl
