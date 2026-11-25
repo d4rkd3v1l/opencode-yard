@@ -106,7 +106,6 @@ def parse(argv):
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
     p.add_argument("--profile", choices=list(PROFILES), help="use this profile for this run only")
-    p.add_argument("--engine", choices=["podman", "docker"], help="default: podman if found, else docker")
     args = p.parse_args(own)
     if args.command == "shell" and passthrough:
         p.error("'shell' does not take arguments after --")
@@ -115,13 +114,9 @@ def parse(argv):
     return args, passthrough
 
 
-def pick_engine(requested):
-    if requested:
-        return requested
-    for name in ("podman", "docker"):
-        if shutil.which(name):
-            return name
-    die("neither podman nor docker found")
+def require_podman():
+    if not shutil.which("podman"):
+        die("podman not found; install Podman (rootless) first")
 
 
 def check_mount(cwd, force):
@@ -211,11 +206,11 @@ def ensure_profile_dir(name):
     return d
 
 
-def ensure_image(engine):
-    if subprocess.run([engine, "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
+def ensure_image():
+    if subprocess.run(["podman", "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
         return
     info(f"building {LOCAL_IMAGE} (one-time)")
-    build = [engine, "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
+    build = ["podman", "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
     if subprocess.run(build).returncode != 0:
         die("image build failed")
 
@@ -230,28 +225,27 @@ def ensure_locked_profile():
     return d
 
 
-def ensure_locked_network(engine):
-    if subprocess.run([engine, "network", "inspect", LOCKED_NETWORK], capture_output=True).returncode == 0:
+def ensure_locked_network():
+    if subprocess.run(["podman", "network", "inspect", LOCKED_NETWORK], capture_output=True).returncode == 0:
         return
-    if subprocess.run([engine, "network", "create", "--internal", "--disable-dns", "--subnet", LOCKED_SUBNET, LOCKED_NETWORK]).returncode != 0:
+    if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", "--subnet", LOCKED_SUBNET, LOCKED_NETWORK]).returncode != 0:
         die(f"could not create internal network {LOCKED_NETWORK}")
 
 
-def ensure_proxy(engine, profile_dir):
+def ensure_proxy(profile_dir):
     allowlist = profile_dir / "allowlist"
-    if subprocess.run([engine, "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
+    if subprocess.run(["podman", "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
         info(f"building {PROXY_IMAGE} (one-time)")
-        if subprocess.run([engine, "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
+        if subprocess.run(["podman", "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
             die("proxy image build failed")
-    subprocess.run([engine, "rm", "-f", PROXY_NAME], capture_output=True)
-    outside = "bridge" if engine == "docker" else "podman"
+    subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
     dns = []
     dns_override = SHARED_CONFIG.parent / "locked-dns"
     if dns_override.exists() and dns_override.read_text().strip():
         dns = ["--dns", dns_override.read_text().strip()]
     run = subprocess.run([
-        engine, "run", "-d", "--name", PROXY_NAME,
-        "--network", outside,
+        "podman", "run", "-d", "--name", PROXY_NAME,
+        "--network", "podman",
         *dns,
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
@@ -260,7 +254,7 @@ def ensure_proxy(engine, profile_dir):
     ])
     if run.returncode != 0:
         die("could not start proxy container")
-    if subprocess.run([engine, "network", "connect", "--ip", PROXY_IP, LOCKED_NETWORK, PROXY_NAME]).returncode != 0:
+    if subprocess.run(["podman", "network", "connect", "--ip", PROXY_IP, LOCKED_NETWORK, PROXY_NAME]).returncode != 0:
         die(f"could not connect {PROXY_NAME} to {LOCKED_NETWORK}")
 
 
@@ -272,7 +266,7 @@ def main():
         profile_command(args.rest, cwd)
         return
 
-    engine = pick_engine(args.engine)
+    require_podman()
     check_mount(cwd, args.force)
 
     slug = project_slug(cwd)
@@ -292,11 +286,11 @@ def main():
             SHARED_CONFIG.parent.mkdir(parents=True, exist_ok=True)
             SHARED_CONFIG.write_text(template("opencode.jsonc"))
             info(f"created {SHARED_CONFIG}")
-        ensure_image(engine)
+        ensure_image()
         if locked:
             profile_dir = ensure_locked_profile()
-            ensure_locked_network(engine)
-            ensure_proxy(engine, profile_dir)
+            ensure_locked_network()
+            ensure_proxy(profile_dir)
 
     proxy_env = [
         "--network", LOCKED_NETWORK,
@@ -308,7 +302,7 @@ def main():
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
-        engine, "run", "--rm", "--init", *tty,
+        "podman", "run", "--rm", "--init", *tty,
         "--name", f"ocx-{slug}" + ("-shell" if shell else ""),
         "--read-only",
         "--cap-drop=ALL",

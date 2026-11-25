@@ -5,7 +5,7 @@ Run OpenCode in a container, scoped to the current project folder.
 ## Requirements
 
 - Python 3, git
-- Podman (rootless) or Docker
+- Podman (rootless)
 
 ## Setup
 
