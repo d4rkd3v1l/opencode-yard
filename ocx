@@ -6,6 +6,7 @@
   ocx -- <args...>     pass args to opencode, e.g. ocx -- run "fix the tests"
   ocx --dry-run ...    print the container command instead of running it
   ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
+  ocx --locked ...     no direct internet; only hosts in ~/.config/ocx/locked-allowlist
 
 Shared config (all projects): ~/.config/ocx/opencode.jsonc  (mounted read-only)
 Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
@@ -27,6 +28,21 @@ OPENCODE_VERSION = "2.4.1"
 BASE_IMAGE = f"ghcr.io/anomalyco/opencode:{OPENCODE_VERSION}"
 LOCAL_IMAGE = f"ocx-opencode:{OPENCODE_VERSION}"
 DOCKERFILE = f"FROM {BASE_IMAGE}\nRUN apk add --no-cache git openssh-client\n"
+PROXY_IMAGE = "ocx-tinyproxy:1"
+PROXY_NAME = "ocx-proxy"
+PROXY_URL = f"http://{PROXY_NAME}:8888"
+LOCKED_NETWORK = "ocx-locked"
+PROXY_DOCKERFILE = 'FROM alpine:3.24\nRUN apk add --no-cache tinyproxy\nCOPY tinyproxy.conf /etc/tinyproxy/tinyproxy.conf\nCMD ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]\n'
+PROXY_CONF = """\
+Port 8888
+Timeout 30
+MaxClients 20
+ConnectPort 443
+FilterDefaultDeny Yes
+Filter "/etc/tinyproxy/allowlist"
+PidFile "/tmp/tinyproxy.pid"
+"""
+SEED_LOCKED_ALLOWLIST = r"^google\.com$" + "\n"
 
 SHARED_CONFIG = Path.home() / ".config" / "ocx" / "opencode.jsonc"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocx"
@@ -69,6 +85,7 @@ def parse(argv):
     p.add_argument("command", nargs="?", choices=["shell"], help="'shell' opens sh instead of OpenCode")
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
+    p.add_argument("--locked", action="store_true", help="limit network access to the allowlisted proxy")
     p.add_argument("--engine", choices=["podman", "docker"], help="default: podman if found, else docker")
     args = p.parse_args(own)
     if args.command == "shell" and passthrough:
@@ -113,6 +130,41 @@ def ensure_image(engine):
             die("image build failed")
 
 
+def ensure_locked_network(engine):
+    if subprocess.run([engine, "network", "inspect", LOCKED_NETWORK], capture_output=True).returncode == 0:
+        return
+    if subprocess.run([engine, "network", "create", "--internal", LOCKED_NETWORK]).returncode != 0:
+        die(f"could not create internal network {LOCKED_NETWORK}")
+
+
+def ensure_proxy(engine):
+    allowlist = SHARED_CONFIG.parent / "locked-allowlist"
+    if not allowlist.exists():
+        allowlist.write_text(SEED_LOCKED_ALLOWLIST)
+        print(f"ocx: created {allowlist}", file=sys.stderr)
+    if subprocess.run([engine, "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
+        print(f"ocx: building {PROXY_IMAGE} (one-time)", file=sys.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "Dockerfile").write_text(PROXY_DOCKERFILE)
+            (Path(d) / "tinyproxy.conf").write_text(PROXY_CONF)
+            if subprocess.run([engine, "build", "-t", PROXY_IMAGE, d]).returncode != 0:
+                die("proxy image build failed")
+    subprocess.run([engine, "rm", "-f", PROXY_NAME], capture_output=True)
+    run = subprocess.run([
+        engine, "run", "-d", "--name", PROXY_NAME,
+        "--network", LOCKED_NETWORK,
+        "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
+        "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
+        PROXY_IMAGE,
+    ])
+    if run.returncode != 0:
+        die("could not start proxy container")
+    outside = "bridge" if engine == "docker" else "podman"
+    if subprocess.run([engine, "network", "connect", outside, PROXY_NAME]).returncode != 0:
+        die(f"could not connect {PROXY_NAME} to {outside}")
+
+
 def main():
     args, passthrough = parse(sys.argv[1:])
     engine = pick_engine(args.engine)
@@ -135,6 +187,16 @@ def main():
             SHARED_CONFIG.write_text(SEED_CONFIG)
             print(f"ocx: created {SHARED_CONFIG}", file=sys.stderr)
         ensure_image(engine)
+        if args.locked:
+            ensure_locked_network(engine)
+            ensure_proxy(engine)
+
+    proxy_env = [
+        "--network", LOCKED_NETWORK,
+        "-e", f"HTTPS_PROXY={PROXY_URL}", "-e", f"https_proxy={PROXY_URL}",
+        "-e", f"HTTP_PROXY={PROXY_URL}", "-e", f"http_proxy={PROXY_URL}",
+        "-e", "NO_PROXY=localhost,127.0.0.1", "-e", "no_proxy=localhost,127.0.0.1",
+    ] if args.locked else []
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
@@ -146,6 +208,7 @@ def main():
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
         "-v", f"{cwd}:/workspace:Z",
         "-w", "/workspace",
+        *proxy_env,
         "-v", f"{home}:/root:Z",
         "-v", f"{SHARED_CONFIG}:/root/.config/opencode/opencode.json:ro,z",
         "--entrypoint", "sh" if shell else "/usr/local/bin/opencode",
