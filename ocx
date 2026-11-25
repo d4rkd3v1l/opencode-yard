@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""ocx - run OpenCode in a container, scoped to the current directory.
+
+  ocx                  OpenCode TUI in $PWD (mounted at /workspace)
+  ocx shell            sh in the same container setup
+  ocx -- <args...>     pass args to opencode, e.g. ocx -- run "fix the tests"
+  ocx --dry-run ...    print the container command instead of running it
+  ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
+
+Shared config (all projects): ~/.config/ocx/opencode.jsonc  (mounted read-only)
+Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
+Per-project config: an opencode.json or .opencode/ in the project itself.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+OPENCODE_VERSION = "2.4.1"
+BASE_IMAGE = f"ghcr.io/anomalyco/opencode:{OPENCODE_VERSION}"
+LOCAL_IMAGE = f"ocx-opencode:{OPENCODE_VERSION}"
+DOCKERFILE = f"FROM {BASE_IMAGE}\nRUN apk add --no-cache git openssh-client\n"
+
+SHARED_CONFIG = Path.home() / ".config" / "ocx" / "opencode.jsonc"
+STATE_ROOT = Path.home() / ".local" / "share" / "ocx"
+SEED_CONFIG = """\
+{
+  "$schema": "https://opencode.ai/config.json",
+  "update": "disable",
+  "permissions": [
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard*", "effect": "ask" },
+    { "action": "shell", "resource": "git clean*", "effect": "ask" },
+    { "action": "shell", "resource": "rm *", "effect": "ask" }
+  ]
+}
+"""
+SEED_CLI_CONFIG = """\
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "theme": {
+    "name": "dracula"
+  }
+}
+"""
+
+
+def die(msg):
+    sys.exit(f"ocx: {msg}")
+
+
+def split_args(argv):
+    if "--" in argv:
+        i = argv.index("--")
+        return argv[:i], argv[i + 1:]
+    return argv, []
+
+
+def parse(argv):
+    own, passthrough = split_args(argv)
+    p = argparse.ArgumentParser(prog="ocx", description="Run OpenCode in a container for the current directory.")
+    p.add_argument("command", nargs="?", choices=["shell"], help="'shell' opens sh instead of OpenCode")
+    p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
+    p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
+    p.add_argument("--engine", choices=["podman", "docker"], help="default: podman if found, else docker")
+    args = p.parse_args(own)
+    if args.command == "shell" and passthrough:
+        p.error("'shell' does not take arguments after --")
+    return args, passthrough
+
+
+def pick_engine(requested):
+    if requested:
+        return requested
+    for name in ("podman", "docker"):
+        if shutil.which(name):
+            return name
+    die("neither podman nor docker found")
+
+
+def check_mount(cwd, force):
+    home = Path.home().resolve()
+    if not cwd.is_relative_to(home) or cwd == home:
+        reason = f"{cwd} is not a subfolder of {home}"
+    elif cwd.relative_to(home).parts[0].startswith("."):
+        reason = f"{cwd} is inside a dot-directory under {home}"
+    else:
+        return
+    if not force:
+        die(f"refusing to mount: {reason}. cd into a project under {home}, or pass -f to force")
+    print(f"ocx: WARNING: forcing mount of {cwd} ({reason})", file=sys.stderr)
+
+
+def project_slug(cwd):
+    name = re.sub(r"[^a-zA-Z0-9_.-]", "-", cwd.name).strip("-._").lower() or "root"
+    return f"{name}-{hashlib.sha256(str(cwd).encode()).hexdigest()[:8]}"
+
+
+def ensure_image(engine):
+    if subprocess.run([engine, "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
+        return
+    print(f"ocx: building {LOCAL_IMAGE} (one-time)", file=sys.stderr)
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "Dockerfile").write_text(DOCKERFILE)
+        if subprocess.run([engine, "build", "-t", LOCAL_IMAGE, d]).returncode != 0:
+            die("image build failed")
+
+
+def main():
+    args, passthrough = parse(sys.argv[1:])
+    engine = pick_engine(args.engine)
+
+    cwd = Path.cwd().resolve()
+    check_mount(cwd, args.force)
+
+    slug = project_slug(cwd)
+    home = STATE_ROOT / slug / "home"
+    shell = args.command == "shell"
+
+    if not args.dry_run:
+        home.mkdir(parents=True, exist_ok=True)
+        cli_config = home / ".config" / "opencode" / "cli.json"
+        if not cli_config.exists():
+            cli_config.parent.mkdir(parents=True, exist_ok=True)
+            cli_config.write_text(SEED_CLI_CONFIG)
+        if not SHARED_CONFIG.exists():
+            SHARED_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            SHARED_CONFIG.write_text(SEED_CONFIG)
+            print(f"ocx: created {SHARED_CONFIG}", file=sys.stderr)
+        ensure_image(engine)
+
+    tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
+    cmd = [
+        engine, "run", "--rm", "--init", *tty,
+        "--name", f"ocx-{slug}" + ("-shell" if shell else ""),
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+        "-v", f"{cwd}:/workspace:Z",
+        "-w", "/workspace",
+        "-v", f"{home}:/root:Z",
+        "-v", f"{SHARED_CONFIG}:/root/.config/opencode/opencode.json:ro,z",
+        "--entrypoint", "sh" if shell else "/usr/local/bin/opencode",
+        LOCAL_IMAGE,
+        *passthrough,
+    ]
+
+    if args.dry_run:
+        print(shlex.join(cmd))
+        return
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    main()
