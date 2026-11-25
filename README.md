@@ -38,28 +38,35 @@ Use `ocx --profile <name>` to override the saved profile for one run.
 ## Profiles
 
 - **open:** full network access.
-- **locked:** no direct internet. The agent can only reach hosts in the allowlist, through a proxy container. Web search and fetch are denied, and only the `opencode` provider is allowed.
+- **locked:** no direct internet. The agent can only reach hosts on the allowlist, through a proxy container. Web search and fetch fail unless their hosts are allowlisted.
 
 Projects outside `$HOME`, `$HOME` itself, and dot-directories under `$HOME` are refused. Override with `-f`.
 
 ## Configuration
 
-Files are in `templates/` (seed copies) and `images/` (container builds). Seeds are only copied when the target is missing, so edit the host copies:
+Each project gets its own copy of the OpenCode config, seeded once from `templates/opencode.jsonc` on its first run. Edit it freely; it is never reseeded automatically.
 
-- `~/.config/ocx/opencode.jsonc`: shared OpenCode config, all projects
-- `~/.config/ocx/profiles/locked/allowlist`: hostnames the locked profile may reach, one regex per line, e.g. `^api\.example\.com$`
-- `~/.config/ocx/profiles/locked/opencode.json`: managed OpenCode config for the locked profile
-- `~/.config/ocx/locked-dns`: optional DNS server for the proxy, if the host's resolver is not suitable
+```sh
+ocx config path     # where this folder's copy lives
+ocx config diff     # how it differs from the template
+ocx config reset    # copy the template back (asks first)
+```
 
-The proxy restarts on each locked run, so allowlist changes apply then.
+Baseline rules that apply to every project are in `templates/managed.json`. They are mounted read-only at `/etc/opencode/opencode.json`, so the project copy can't remove them. They ask before `rm`, `git reset --hard` and `git clean`, and deny `git push`.
+
+Other host-side files, in `~/.config/ocx/`:
+
+- `profiles/locked/allowlist`: hostnames the locked profile may reach, one regex per line, e.g. `^api\.example\.com$`. The proxy restarts on each locked run, so changes apply then.
+- `locked-dns`: optional DNS server for the proxy, if the host's resolver is not suitable.
+
+Seeds are copied only when the target is missing. Edit `templates/` in the repo to change defaults for new projects.
 
 ## Security model
 
 - The container runs read-only with all capabilities dropped and no privilege escalation.
 - Only the project folder and a per-project state folder are writable, plus `/tmp`.
-- The locked profile has no route to the internet except through the proxy. The proxy only forwards `CONNECT` to port 443 for allowlisted hosts.
-- Provider and web-tool policies in the managed config guard OpenCode's own behaviour; the network is the real boundary.
-- Shell rules in the shared config ask before `rm`, `git reset --hard` and `git clean`, and deny `git push`.
+- The locked profile has no route to the internet except through the proxy. The proxy only forwards `CONNECT` to port 443 for allowlisted hosts. The network is the real boundary.
+- The baseline rules are read-only and outrank the project copy.
 
 ## Notes
 

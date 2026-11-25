@@ -7,21 +7,20 @@
   ocx --dry-run ...    print the container command instead of running it
   ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
   ocx --profile NAME   use NAME for this run only
-  ocx profile show     show the profile for $PWD
-  ocx profile set NAME remember NAME for $PWD
-  ocx profile list     list the profiles
+  ocx profile show|list|set <name>
+  ocx config path|diff|reset   this folder's OpenCode config copy
 
-Images and seed configs live beside this script: images/ and templates/.
-Shared config (all projects): ~/.config/ocx/opencode.jsonc  (mounted read-only)
-Profile files (host only):    ~/.config/ocx/profiles/<name>/
+Images and templates live beside this script: images/ and templates/.
 Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
 Per-project profile:          ~/.local/share/ocx/<name>-<hash>.profile
-Per-project config: an opencode.json or .opencode/ in the project itself.
+Profiles and locked allowlist (host only): ~/.config/ocx/profiles/<name>/
+Baseline rules, read-only:    templates/managed.json, mounted at /etc/opencode
 
 Colours are used on a terminal; set NO_COLOR to turn them off.
 """
 
 import argparse
+import difflib
 import hashlib
 import os
 import re
@@ -49,8 +48,8 @@ PROFILES = {
     "locked": "internet only through the allowlisted proxy",
 }
 
-SHARED_CONFIG = Path.home() / ".config" / "ocx" / "opencode.jsonc"
-PROFILE_ROOT = Path.home() / ".config" / "ocx" / "profiles"
+CONFIG_ROOT = Path.home() / ".config" / "ocx"
+PROFILE_ROOT = CONFIG_ROOT / "profiles"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocx"
 
 BOLD, GREEN, YELLOW, RED, CYAN = "1", "32", "33", "31", "36"
@@ -101,7 +100,7 @@ def split_args(argv):
 def parse(argv):
     own, passthrough = split_args(argv)
     p = argparse.ArgumentParser(prog="ocx", description="Run OpenCode in a container for the current directory.")
-    p.add_argument("command", nargs="?", choices=["shell", "profile"], help="'shell' opens sh; 'profile' manages this folder's profile")
+    p.add_argument("command", nargs="?", choices=["shell", "profile", "config"], help="'shell' opens sh; 'profile' and 'config' manage this folder")
     p.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
@@ -109,7 +108,7 @@ def parse(argv):
     args = p.parse_args(own)
     if args.command == "shell" and passthrough:
         p.error("'shell' does not take arguments after --")
-    if args.command != "profile" and args.rest:
+    if args.command not in ("profile", "config") and args.rest:
         p.error(f"unexpected arguments: {' '.join(args.rest)}")
     return args, passthrough
 
@@ -135,6 +134,14 @@ def check_mount(cwd, force):
 def project_slug(cwd):
     name = re.sub(r"[^a-zA-Z0-9_.-]", "-", cwd.name).strip("-._").lower() or "root"
     return f"{name}-{hashlib.sha256(str(cwd).encode()).hexdigest()[:8]}"
+
+
+def project_home(slug):
+    return STATE_ROOT / slug / "home"
+
+
+def project_config(slug):
+    return project_home(slug) / ".config" / "opencode" / "opencode.json"
 
 
 def profile_file(slug):
@@ -180,7 +187,6 @@ def announce_profile(profile):
             "PROFILE: LOCKED",
             "no direct internet access",
             "only allowlisted hosts, through the proxy",
-            "web search and fetch are denied",
         ], YELLOW)
     else:
         box([f"PROFILE: {profile.upper()}", PROFILES[profile]], GREEN)
@@ -200,6 +206,47 @@ def profile_command(words, cwd):
         die("usage: ocx profile [show | list | set <open|locked>]")
 
 
+def config_command(words, cwd):
+    slug = project_slug(cwd)
+    copy = project_config(slug)
+    if words == ["path"]:
+        print(copy)
+    elif words == ["diff"]:
+        if not copy.exists():
+            info("no config copy yet; it is created on the first run in this folder")
+            return
+        lines = list(difflib.unified_diff(
+            template("opencode.jsonc").splitlines(),
+            copy.read_text().splitlines(),
+            fromfile="template",
+            tofile=str(copy),
+            lineterm="",
+        ))
+        if not lines:
+            info("config matches the template")
+            return
+        for line in lines:
+            if line.startswith("+") and not line.startswith("+++"):
+                code = GREEN
+            elif line.startswith("-") and not line.startswith("---"):
+                code = RED
+            elif line.startswith("@@"):
+                code = CYAN
+            else:
+                code = None
+            print(paint(line, code, sys.stdout) if code else line)
+    elif words == ["reset"]:
+        answer = input(f"reset {copy} to the template? [y/N] ").strip().lower()
+        if answer != "y":
+            info("cancelled")
+            return
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(template("opencode.jsonc"))
+        info("config reset to the template")
+    else:
+        die("usage: ocx config [path | diff | reset]")
+
+
 def ensure_profile_dir(name):
     d = PROFILE_ROOT / name
     d.mkdir(parents=True, exist_ok=True)
@@ -217,11 +264,10 @@ def ensure_image():
 
 def ensure_locked_profile():
     d = ensure_profile_dir("locked")
-    for name in ("allowlist", "opencode.json"):
-        f = d / name
-        if not f.exists():
-            f.write_text(template("locked", name))
-            info(f"created {f}")
+    allowlist = d / "allowlist"
+    if not allowlist.exists():
+        allowlist.write_text(template("locked", "allowlist"))
+        info(f"created {allowlist}")
     return d
 
 
@@ -240,7 +286,7 @@ def ensure_proxy(profile_dir):
             die("proxy image build failed")
     subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
     dns = []
-    dns_override = SHARED_CONFIG.parent / "locked-dns"
+    dns_override = CONFIG_ROOT / "locked-dns"
     if dns_override.exists() and dns_override.read_text().strip():
         dns = ["--dns", dns_override.read_text().strip()]
     run = subprocess.run([
@@ -265,12 +311,15 @@ def main():
     if args.command == "profile":
         profile_command(args.rest, cwd)
         return
+    if args.command == "config":
+        config_command(args.rest, cwd)
+        return
 
     require_podman()
     check_mount(cwd, args.force)
 
     slug = project_slug(cwd)
-    home = STATE_ROOT / slug / "home"
+    home = project_home(slug)
     shell = args.command == "shell"
     profile = resolve_profile(slug, args)
     locked = profile == "locked"
@@ -282,10 +331,11 @@ def main():
         if not cli_config.exists():
             cli_config.parent.mkdir(parents=True, exist_ok=True)
             cli_config.write_text(template("cli.json"))
-        if not SHARED_CONFIG.exists():
-            SHARED_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            SHARED_CONFIG.write_text(template("opencode.jsonc"))
-            info(f"created {SHARED_CONFIG}")
+        copy = project_config(slug)
+        if not copy.exists():
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text(template("opencode.jsonc"))
+            info(f"created {copy}")
         ensure_image()
         if locked:
             profile_dir = ensure_locked_profile()
@@ -297,7 +347,6 @@ def main():
         "-e", f"HTTPS_PROXY={PROXY_URL}", "-e", f"https_proxy={PROXY_URL}",
         "-e", f"HTTP_PROXY={PROXY_URL}", "-e", f"http_proxy={PROXY_URL}",
         "-e", "NO_PROXY=localhost,127.0.0.1", "-e", "no_proxy=localhost,127.0.0.1",
-        "-v", f"{PROFILE_ROOT / 'locked' / 'opencode.json'}:/etc/opencode/opencode.json:ro,z",
     ] if locked else []
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
@@ -314,7 +363,7 @@ def main():
         *(["-e", f"PS1=(ocx:{profile}) \\w # "] if shell else []),
         *proxy_env,
         "-v", f"{home}:/root:Z",
-        "-v", f"{SHARED_CONFIG}:/root/.config/opencode/opencode.json:ro,z",
+        "-v", f"{TEMPLATES / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         "--entrypoint", "sh" if shell else "/usr/local/bin/opencode",
         LOCAL_IMAGE,
         *passthrough,
