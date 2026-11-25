@@ -27,7 +27,7 @@ from pathlib import Path
 OPENCODE_VERSION = "2.4.1"
 BASE_IMAGE = f"ghcr.io/anomalyco/opencode:{OPENCODE_VERSION}"
 LOCAL_IMAGE = f"ocx-opencode:{OPENCODE_VERSION}"
-DOCKERFILE = f"FROM {BASE_IMAGE}\nRUN apk add --no-cache git openssh-client\n"
+DOCKERFILE = f"FROM {BASE_IMAGE}\nRUN apk add --no-cache git openssh-client curl\n"
 PROXY_IMAGE = "ocx-tinyproxy:1"
 PROXY_NAME = "ocx-proxy"
 PROXY_URL = f"http://{PROXY_NAME}:8888"
