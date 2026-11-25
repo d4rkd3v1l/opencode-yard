@@ -50,6 +50,20 @@ Filter "/etc/tinyproxy/allowlist"
 PidFile "/tmp/tinyproxy.pid"
 """
 SEED_LOCKED_ALLOWLIST = r"^google\.com$" + "\n"
+SEED_LOCKED_OPENCODE_CONFIG = """\
+{
+  "$schema": "https://opencode.ai/config.json",
+  "update": "disable",
+  "permissions": [
+    { "action": "webfetch", "resource": "*", "effect": "deny" },
+    { "action": "websearch", "resource": "*", "effect": "deny" }
+  ],
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "opencode", "effect": "allow" }
+  ]
+}
+"""
 
 PROFILES = {
     "open": "full network access",
@@ -208,11 +222,18 @@ def ensure_locked_network(engine):
         die(f"could not create internal network {LOCKED_NETWORK}")
 
 
-def ensure_proxy(engine):
-    allowlist = ensure_profile_dir("locked") / "allowlist"
-    if not allowlist.exists():
-        allowlist.write_text(SEED_LOCKED_ALLOWLIST)
-        print(f"ocx: created {allowlist}", file=sys.stderr)
+def ensure_locked_profile():
+    d = ensure_profile_dir("locked")
+    for name, seed in (("allowlist", SEED_LOCKED_ALLOWLIST), ("opencode.json", SEED_LOCKED_OPENCODE_CONFIG)):
+        f = d / name
+        if not f.exists():
+            f.write_text(seed)
+            print(f"ocx: created {f}", file=sys.stderr)
+    return d
+
+
+def ensure_proxy(engine, profile_dir):
+    allowlist = profile_dir / "allowlist"
     if subprocess.run([engine, "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
         print(f"ocx: building {PROXY_IMAGE} (one-time)", file=sys.stderr)
         with tempfile.TemporaryDirectory() as d:
@@ -270,14 +291,16 @@ def main():
             print(f"ocx: created {SHARED_CONFIG}", file=sys.stderr)
         ensure_image(engine)
         if locked:
+            profile_dir = ensure_locked_profile()
             ensure_locked_network(engine)
-            ensure_proxy(engine)
+            ensure_proxy(engine, profile_dir)
 
     proxy_env = [
         "--network", LOCKED_NETWORK,
         "-e", f"HTTPS_PROXY={PROXY_URL}", "-e", f"https_proxy={PROXY_URL}",
         "-e", f"HTTP_PROXY={PROXY_URL}", "-e", f"http_proxy={PROXY_URL}",
         "-e", "NO_PROXY=localhost,127.0.0.1", "-e", "no_proxy=localhost,127.0.0.1",
+        "-v", f"{PROFILE_ROOT / 'locked' / 'opencode.json'}:/etc/opencode/opencode.json:ro,z",
     ] if locked else []
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
