@@ -32,6 +32,7 @@ PROXY_IMAGE = "ocx-tinyproxy:1"
 PROXY_NAME = "ocx-proxy"
 PROXY_URL = f"http://{PROXY_NAME}:8888"
 LOCKED_NETWORK = "ocx-locked"
+LOCKED_DNS = "1.1.1.1"
 PROXY_DOCKERFILE = 'FROM alpine:3.24\nRUN apk add --no-cache tinyproxy\nCOPY tinyproxy.conf /etc/tinyproxy/tinyproxy.conf\nCMD ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]\n'
 PROXY_CONF = """\
 Port 8888
@@ -155,6 +156,7 @@ def ensure_proxy(engine):
     run = subprocess.run([
         engine, "run", "-d", "--name", PROXY_NAME,
         "--network", networks,
+        "--dns", LOCKED_DNS,
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
         "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
