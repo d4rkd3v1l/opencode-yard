@@ -7,8 +7,6 @@
   ocx --dry-run ...    print the container command instead of running it
   ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
   ocx --profile NAME   use NAME for this run only
-  ocx profile show|list|set <name>
-  ocx config path|diff|reset   this folder's OpenCode config copy
 
 Images and templates live beside this script: images/ and templates/.
 Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
@@ -100,17 +98,25 @@ def split_args(argv):
 
 def parse(argv):
     own, passthrough = split_args(argv)
-    p = argparse.ArgumentParser(prog="ocx", description="Run OpenCode in a container for the current directory.")
-    p.add_argument("command", nargs="?", choices=["shell", "profile", "config"], help="'shell' opens sh; 'profile' and 'config' manage this folder")
-    p.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
+    p = argparse.ArgumentParser(prog="ocx", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
     p.add_argument("--profile", choices=list(PROFILES), help="use this profile for this run only")
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("shell", help="open sh in the same container setup")
+    prof = sub.add_parser("profile", help="show, list or set this folder's profile")
+    prof_sub = prof.add_subparsers(dest="action")
+    prof_sub.add_parser("show", help="print this folder's profile (default)")
+    prof_sub.add_parser("list", help="list the profiles")
+    prof_sub.add_parser("set", help="save a profile for this folder").add_argument("name", choices=list(PROFILES))
+    cfg = sub.add_parser("config", help="this folder's OpenCode config copy")
+    cfg_sub = cfg.add_subparsers(dest="action", required=True)
+    cfg_sub.add_parser("path", help="print where this folder's copy lives")
+    cfg_sub.add_parser("diff", help="show how the copy differs from the template")
+    cfg_sub.add_parser("reset", help="copy the template back (asks first)")
     args = p.parse_args(own)
     if args.command == "shell" and passthrough:
         p.error("'shell' does not take arguments after --")
-    if args.command not in ("profile", "config") and args.rest:
-        p.error(f"unexpected arguments: {' '.join(args.rest)}")
     return args, passthrough
 
 
@@ -186,26 +192,24 @@ def announce_profile(profile):
     box([f"PROFILE: {profile.upper()} - {PROFILES[profile]}"], YELLOW if profile == "isolated" else GREEN)
 
 
-def profile_command(words, cwd):
+def profile_command(args, cwd):
     slug = project_slug(cwd)
-    if not words or words == ["show"]:
+    if args.action in (None, "show"):
         print(read_profile(slug) or "none")
-    elif words == ["list"]:
+    elif args.action == "list":
         for name, desc in PROFILES.items():
             print(f"{name}: {desc}")
-    elif len(words) == 2 and words[0] == "set" and words[1] in PROFILES:
-        save_profile(slug, words[1])
-        info(f"profile for {cwd} set to {words[1]}")
     else:
-        die("usage: ocx profile [show | list | set <open|isolated>]")
+        save_profile(slug, args.name)
+        info(f"profile for {cwd} set to {args.name}")
 
 
-def config_command(words, cwd):
+def config_command(args, cwd):
     slug = project_slug(cwd)
     copy = project_config(slug)
-    if words == ["path"]:
+    if args.action == "path":
         print(copy)
-    elif words == ["diff"]:
+    elif args.action == "diff":
         if not copy.exists():
             info("no config copy yet; it is created on the first run in this folder")
             return
@@ -229,7 +233,7 @@ def config_command(words, cwd):
             else:
                 code = None
             print(paint(line, code, sys.stdout) if code else line)
-    elif words == ["reset"]:
+    else:
         answer = input(f"reset {copy} to the template? [y/N] ").strip().lower()
         if answer != "y":
             info("cancelled")
@@ -237,8 +241,6 @@ def config_command(words, cwd):
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_text(template("opencode.jsonc"))
         info("config reset to the template")
-    else:
-        die("usage: ocx config [path | diff | reset]")
 
 
 def ensure_image():
@@ -301,10 +303,10 @@ def main():
     cwd = Path.cwd().resolve()
 
     if args.command == "profile":
-        profile_command(args.rest, cwd)
+        profile_command(args, cwd)
         return
     if args.command == "config":
-        config_command(args.rest, cwd)
+        config_command(args, cwd)
         return
 
     require_podman()
