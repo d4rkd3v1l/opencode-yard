@@ -6,10 +6,15 @@
   ocx -- <args...>     pass args to opencode, e.g. ocx -- run "fix the tests"
   ocx --dry-run ...    print the container command instead of running it
   ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
-  ocx --locked ...     no direct internet; only hosts in ~/.config/ocx/locked-allowlist
+  ocx --profile NAME   use NAME for this run only
+  ocx profile show     show the profile for $PWD
+  ocx profile set NAME remember NAME for $PWD
+  ocx profile list     list the profiles
 
 Shared config (all projects): ~/.config/ocx/opencode.jsonc  (mounted read-only)
+Profile files (host only):    ~/.config/ocx/profiles/<name>/
 Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
+Per-project profile:          ~/.local/share/ocx/<name>-<hash>.profile
 Per-project config: an opencode.json or .opencode/ in the project itself.
 """
 
@@ -46,7 +51,13 @@ PidFile "/tmp/tinyproxy.pid"
 """
 SEED_LOCKED_ALLOWLIST = r"^google\.com$" + "\n"
 
+PROFILES = {
+    "open": "full network access",
+    "locked": "internet only through the allowlisted proxy",
+}
+
 SHARED_CONFIG = Path.home() / ".config" / "ocx" / "opencode.jsonc"
+PROFILE_ROOT = Path.home() / ".config" / "ocx" / "profiles"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocx"
 SEED_CONFIG = """\
 {
@@ -84,14 +95,17 @@ def split_args(argv):
 def parse(argv):
     own, passthrough = split_args(argv)
     p = argparse.ArgumentParser(prog="ocx", description="Run OpenCode in a container for the current directory.")
-    p.add_argument("command", nargs="?", choices=["shell"], help="'shell' opens sh instead of OpenCode")
+    p.add_argument("command", nargs="?", choices=["shell", "profile"], help="'shell' opens sh; 'profile' manages this folder's profile")
+    p.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
-    p.add_argument("--locked", action="store_true", help="limit network access to the allowlisted proxy")
+    p.add_argument("--profile", choices=list(PROFILES), help="use this profile for this run only")
     p.add_argument("--engine", choices=["podman", "docker"], help="default: podman if found, else docker")
     args = p.parse_args(own)
     if args.command == "shell" and passthrough:
         p.error("'shell' does not take arguments after --")
+    if args.command != "profile" and args.rest:
+        p.error(f"unexpected arguments: {' '.join(args.rest)}")
     return args, passthrough
 
 
@@ -122,6 +136,61 @@ def project_slug(cwd):
     return f"{name}-{hashlib.sha256(str(cwd).encode()).hexdigest()[:8]}"
 
 
+def profile_file(slug):
+    return STATE_ROOT / f"{slug}.profile"
+
+
+def read_profile(slug):
+    f = profile_file(slug)
+    return f.read_text().strip() if f.exists() else None
+
+
+def save_profile(slug, name):
+    STATE_ROOT.mkdir(parents=True, exist_ok=True)
+    profile_file(slug).write_text(name + "\n")
+
+
+def resolve_profile(slug, args):
+    saved = read_profile(slug)
+    if args.profile:
+        if saved and saved != args.profile:
+            print(f"ocx: WARNING: one-off profile {args.profile} (saved: {saved})", file=sys.stderr)
+        return args.profile
+    if saved:
+        return saved
+    if args.dry_run or not sys.stdin.isatty():
+        die("no profile set for this folder; run 'ocx profile set <name>' or pass --profile")
+    print("ocx: no profile set for this folder. Choose one:", file=sys.stderr)
+    for name, desc in PROFILES.items():
+        print(f"  {name}: {desc}", file=sys.stderr)
+    choice = ""
+    while choice not in PROFILES:
+        choice = input("profile: ").strip()
+    save_profile(slug, choice)
+    print(f"ocx: saved profile {choice} for this folder", file=sys.stderr)
+    return choice
+
+
+def profile_command(words, cwd):
+    slug = project_slug(cwd)
+    if not words or words == ["show"]:
+        print(read_profile(slug) or "none")
+    elif words == ["list"]:
+        for name, desc in PROFILES.items():
+            print(f"{name}: {desc}")
+    elif len(words) == 2 and words[0] == "set" and words[1] in PROFILES:
+        save_profile(slug, words[1])
+        print(f"ocx: profile for {cwd} set to {words[1]}")
+    else:
+        die("usage: ocx profile [show | list | set <open|locked>]")
+
+
+def ensure_profile_dir(name):
+    d = PROFILE_ROOT / name
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def ensure_image(engine):
     if subprocess.run([engine, "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
         return
@@ -140,7 +209,7 @@ def ensure_locked_network(engine):
 
 
 def ensure_proxy(engine):
-    allowlist = SHARED_CONFIG.parent / "locked-allowlist"
+    allowlist = ensure_profile_dir("locked") / "allowlist"
     if not allowlist.exists():
         allowlist.write_text(SEED_LOCKED_ALLOWLIST)
         print(f"ocx: created {allowlist}", file=sys.stderr)
@@ -174,14 +243,20 @@ def ensure_proxy(engine):
 
 def main():
     args, passthrough = parse(sys.argv[1:])
-    engine = pick_engine(args.engine)
-
     cwd = Path.cwd().resolve()
+
+    if args.command == "profile":
+        profile_command(args.rest, cwd)
+        return
+
+    engine = pick_engine(args.engine)
     check_mount(cwd, args.force)
 
     slug = project_slug(cwd)
     home = STATE_ROOT / slug / "home"
     shell = args.command == "shell"
+    profile = resolve_profile(slug, args)
+    locked = profile == "locked"
 
     if not args.dry_run:
         home.mkdir(parents=True, exist_ok=True)
@@ -194,7 +269,7 @@ def main():
             SHARED_CONFIG.write_text(SEED_CONFIG)
             print(f"ocx: created {SHARED_CONFIG}", file=sys.stderr)
         ensure_image(engine)
-        if args.locked:
+        if locked:
             ensure_locked_network(engine)
             ensure_proxy(engine)
 
@@ -203,7 +278,7 @@ def main():
         "-e", f"HTTPS_PROXY={PROXY_URL}", "-e", f"https_proxy={PROXY_URL}",
         "-e", f"HTTP_PROXY={PROXY_URL}", "-e", f"http_proxy={PROXY_URL}",
         "-e", "NO_PROXY=localhost,127.0.0.1", "-e", "no_proxy=localhost,127.0.0.1",
-    ] if args.locked else []
+    ] if locked else []
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
