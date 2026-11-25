@@ -180,11 +180,10 @@ def announce_profile(profile):
         "web search and fetch are denied",
     ]
     width = max(len(line) for line in lines)
-    border = "+" + "-" * (width + 2) + "+"
-    print(paint(border, YELLOW), file=sys.stderr)
+    print(paint("╭" + "─" * (width + 2) + "╮", YELLOW), file=sys.stderr)
     for line in lines:
-        print(paint(f"| {line.ljust(width)} |", YELLOW), file=sys.stderr)
-    print(paint(border, YELLOW), file=sys.stderr)
+        print(paint(f"│ {line.ljust(width)} │", YELLOW), file=sys.stderr)
+    print(paint("╰" + "─" * (width + 2) + "╯", YELLOW), file=sys.stderr)
 
 
 def profile_command(words, cwd):
