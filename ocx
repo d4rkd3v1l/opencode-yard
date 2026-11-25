@@ -150,9 +150,11 @@ def ensure_proxy(engine):
             if subprocess.run([engine, "build", "-t", PROXY_IMAGE, d]).returncode != 0:
                 die("proxy image build failed")
     subprocess.run([engine, "rm", "-f", PROXY_NAME], capture_output=True)
+    outside = "bridge" if engine == "docker" else "podman"
+    networks = f"{LOCKED_NETWORK},{outside}" if engine == "podman" else LOCKED_NETWORK
     run = subprocess.run([
         engine, "run", "-d", "--name", PROXY_NAME,
-        "--network", LOCKED_NETWORK,
+        "--network", networks,
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
         "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
@@ -160,8 +162,7 @@ def ensure_proxy(engine):
     ])
     if run.returncode != 0:
         die("could not start proxy container")
-    outside = "bridge" if engine == "docker" else "podman"
-    if subprocess.run([engine, "network", "connect", outside, PROXY_NAME]).returncode != 0:
+    if engine == "docker" and subprocess.run([engine, "network", "connect", outside, PROXY_NAME]).returncode != 0:
         die(f"could not connect {PROXY_NAME} to {outside}")
 
 
