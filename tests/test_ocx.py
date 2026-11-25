@@ -1,0 +1,174 @@
+"""Tests for ocx. Run with: python3 -m unittest discover -s tests
+
+Podman is replaced by a fake script on PATH that records its arguments,
+so these tests check what ocx asks Podman to do, not Podman itself.
+"""
+
+import argparse
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOME = tempfile.mkdtemp(prefix="ocx-test-")
+os.environ["HOME"] = HOME
+
+loader = importlib.machinery.SourceFileLoader("ocx", str(ROOT / "ocx"))
+spec = importlib.util.spec_from_loader("ocx", loader)
+ocx = importlib.util.module_from_spec(spec)
+loader.exec_module(ocx)
+
+FAKE_PODMAN = """#!/bin/sh
+echo "$*" >> "$FAKE_PODMAN_LOG"
+case "$1 $2" in
+  "container inspect") echo false ;;
+  "network connect") [ -z "$FAKE_CONNECT_FAIL" ] ;;
+esac
+"""
+
+
+def quiet(fn, *args):
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        return fn(*args)
+
+
+class Logic(unittest.TestCase):
+    def tearDown(self):
+        shutil.rmtree(ocx.STATE_ROOT, ignore_errors=True)
+
+    def test_slug_is_stable_and_per_folder(self):
+        a = ocx.project_slug(Path("/home/x/app"))
+        self.assertEqual(a, ocx.project_slug(Path("/home/x/app")))
+        self.assertNotEqual(a, ocx.project_slug(Path("/home/y/app")))
+        self.assertTrue(a.startswith("app-"))
+
+    def test_check_mount_refuses_home_and_dot_folders(self):
+        home = Path(HOME).resolve()
+        with self.assertRaises(SystemExit):
+            quiet(ocx.check_mount, home, False)
+        with self.assertRaises(SystemExit):
+            quiet(ocx.check_mount, home / ".hidden" / "app", False)
+        with self.assertRaises(SystemExit):
+            quiet(ocx.check_mount, Path("/opt/app"), False)
+
+    def test_check_mount_allows_project_and_force(self):
+        home = Path(HOME).resolve()
+        quiet(ocx.check_mount, home / "code" / "app", False)
+        quiet(ocx.check_mount, Path("/opt/app"), True)
+
+    def test_saved_unknown_profile_is_not_used(self):
+        slug = ocx.project_slug(Path("/home/x/old"))
+        ocx.save_profile(slug, "locked")
+        args = argparse.Namespace(profile=None, dry_run=True)
+        with self.assertRaises(SystemExit):
+            quiet(ocx.resolve_profile, slug, args)
+
+    def test_saved_known_profile_is_used(self):
+        slug = ocx.project_slug(Path("/home/x/new"))
+        ocx.save_profile(slug, "isolated")
+        args = argparse.Namespace(profile=None, dry_run=True)
+        self.assertEqual(quiet(ocx.resolve_profile, slug, args), "isolated")
+
+    def test_shell_rejects_arguments_after_dashes(self):
+        with self.assertRaises(SystemExit):
+            quiet(ocx.parse, ["shell", "--", "ls"])
+
+
+class Podman(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="ocx-test-"))
+        self.project = self.home / "app"
+        self.project.mkdir()
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.log = self.home / "podman.log"
+        fake = self.bin / "podman"
+        fake.write_text(FAKE_PODMAN)
+        fake.chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_ocx(self, *args, extra_env=None):
+        env = dict(os.environ, HOME=str(self.home), FAKE_PODMAN_LOG=str(self.log))
+        env["PATH"] = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        env.update(extra_env or {})
+        return subprocess.run(
+            [sys.executable, str(ROOT / "ocx"), *args],
+            cwd=self.project, env=env, capture_output=True, text=True,
+        )
+
+    def podman_lines(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def proxy_run(self):
+        return [line for line in self.podman_lines() if line.startswith("run -d --name ocx-proxy")][0]
+
+    def test_open_command_has_no_proxy(self):
+        r = self.run_ocx("--profile", "open", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("OCX_PROFILE=open", r.stdout)
+        self.assertNotIn("ocx-isolated", r.stdout)
+        self.assertNotIn("HTTPS_PROXY", r.stdout)
+
+    def test_isolated_command_uses_network_proxy_and_managed_rules(self):
+        r = self.run_ocx("--profile", "isolated", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--network ocx-isolated", r.stdout)
+        self.assertIn("HTTPS_PROXY=http://10.250.250.2:8888", r.stdout)
+        self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
+
+    def test_command_has_no_hook_mount_or_fixed_name(self):
+        (self.project / ".git" / "hooks").mkdir(parents=True)
+        r = self.run_ocx("--profile", "open", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("/.git/hooks", r.stdout)
+        self.assertNotIn("--name", r.stdout)
+
+    def test_isolated_start_seeds_profile_files(self):
+        r = self.run_ocx("--profile", "isolated")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        profile = self.home / ".config" / "ocx" / "profiles" / "isolated"
+        self.assertIn("registry", (profile / "allowlist").read_text())
+        self.assertTrue((profile / "dns").exists())
+
+    def test_existing_dns_file_is_kept(self):
+        profile = self.home / ".config" / "ocx" / "profiles" / "isolated"
+        profile.mkdir(parents=True)
+        (profile / "dns").write_text("9.9.9.9\n")
+        r = self.run_ocx("--profile", "isolated")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((profile / "dns").read_text(), "9.9.9.9\n")
+
+    def test_dns_comment_is_stripped(self):
+        profile = self.home / ".config" / "ocx" / "profiles" / "isolated"
+        profile.mkdir(parents=True)
+        (profile / "dns").write_text("1.1.1.1  # note\n")
+        r = self.run_ocx("--profile", "isolated")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--dns 1.1.1.1 --read-only", self.proxy_run())
+
+    def test_comment_only_dns_file_adds_no_dns_flag(self):
+        r = self.run_ocx("--profile", "isolated")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--dns", self.proxy_run())
+
+    def test_failed_connect_removes_half_started_proxy(self):
+        r = self.run_ocx("--profile", "isolated", extra_env={"FAKE_CONNECT_FAIL": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        lines = self.podman_lines()
+        connect = next(i for i, line in enumerate(lines) if line.startswith("network connect"))
+        removals = [i for i, line in enumerate(lines) if line == "rm -f ocx-proxy"]
+        self.assertTrue(any(i > connect for i in removals), lines)
+
+
+if __name__ == "__main__":
+    unittest.main()
