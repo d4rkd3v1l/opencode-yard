@@ -17,6 +17,8 @@ Profile files (host only):    ~/.config/ocx/profiles/<name>/
 Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
 Per-project profile:          ~/.local/share/ocx/<name>-<hash>.profile
 Per-project config: an opencode.json or .opencode/ in the project itself.
+
+Colours are used on a terminal; set NO_COLOR to turn them off.
 """
 
 import argparse
@@ -51,9 +53,30 @@ SHARED_CONFIG = Path.home() / ".config" / "ocx" / "opencode.jsonc"
 PROFILE_ROOT = Path.home() / ".config" / "ocx" / "profiles"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocx"
 
+BOLD, YELLOW, RED = "1", "33", "31"
+
+
+def paint(text, code, stream=sys.stderr):
+    if stream.isatty() and "NO_COLOR" not in os.environ:
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def info(msg):
+    print(f"{paint('ocx:', BOLD)} {msg}", file=sys.stderr)
+
+
+def warn(msg):
+    print(paint(f"ocx: warning: {msg}", YELLOW), file=sys.stderr)
+
+
+def error(msg):
+    print(paint(f"ocx: error: {msg}", RED), file=sys.stderr)
+
 
 def die(msg):
-    sys.exit(f"ocx: {msg}")
+    error(msg)
+    sys.exit(1)
 
 
 def template(*parts):
@@ -103,7 +126,7 @@ def check_mount(cwd, force):
         return
     if not force:
         die(f"refusing to mount: {reason}. cd into a project under {home}, or pass -f to force")
-    print(f"ocx: WARNING: forcing mount of {cwd} ({reason})", file=sys.stderr)
+    warn(f"forcing mount of {cwd} ({reason})")
 
 
 def project_slug(cwd):
@@ -129,21 +152,39 @@ def resolve_profile(slug, args):
     saved = read_profile(slug)
     if args.profile:
         if saved and saved != args.profile:
-            print(f"ocx: WARNING: one-off profile {args.profile} (saved: {saved})", file=sys.stderr)
+            warn(f"one-off profile {args.profile} (saved for this folder: {saved})")
         return args.profile
     if saved:
         return saved
     if args.dry_run or not sys.stdin.isatty():
         die("no profile set for this folder; run 'ocx profile set <name>' or pass --profile")
-    print("ocx: no profile set for this folder. Choose one:", file=sys.stderr)
+    info("no profile set for this folder. Choose one:")
     for name, desc in PROFILES.items():
-        print(f"  {name}: {desc}", file=sys.stderr)
+        print(f"  {paint(f'{name:<8}', BOLD)} {desc}", file=sys.stderr)
     choice = ""
     while choice not in PROFILES:
         choice = input("profile: ").strip()
     save_profile(slug, choice)
-    print(f"ocx: saved profile {choice} for this folder", file=sys.stderr)
+    info(f"saved profile {choice} for this folder")
     return choice
+
+
+def announce_profile(profile):
+    if profile != "locked":
+        info(f"profile {paint(profile, BOLD)}: {PROFILES[profile]}")
+        return
+    lines = [
+        "PROFILE: LOCKED",
+        "no direct internet access",
+        "only allowlisted hosts, through the proxy",
+        "web search and fetch are denied",
+    ]
+    width = max(len(line) for line in lines)
+    border = "+" + "-" * (width + 2) + "+"
+    print(paint(border, YELLOW), file=sys.stderr)
+    for line in lines:
+        print(paint(f"| {line.ljust(width)} |", YELLOW), file=sys.stderr)
+    print(paint(border, YELLOW), file=sys.stderr)
 
 
 def profile_command(words, cwd):
@@ -155,7 +196,7 @@ def profile_command(words, cwd):
             print(f"{name}: {desc}")
     elif len(words) == 2 and words[0] == "set" and words[1] in PROFILES:
         save_profile(slug, words[1])
-        print(f"ocx: profile for {cwd} set to {words[1]}")
+        info(f"profile for {cwd} set to {words[1]}")
     else:
         die("usage: ocx profile [show | list | set <open|locked>]")
 
@@ -169,7 +210,7 @@ def ensure_profile_dir(name):
 def ensure_image(engine):
     if subprocess.run([engine, "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
         return
-    print(f"ocx: building {LOCAL_IMAGE} (one-time)", file=sys.stderr)
+    info(f"building {LOCAL_IMAGE} (one-time)")
     build = [engine, "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
     if subprocess.run(build).returncode != 0:
         die("image build failed")
@@ -181,7 +222,7 @@ def ensure_locked_profile():
         f = d / name
         if not f.exists():
             f.write_text(template("locked", name))
-            print(f"ocx: created {f}", file=sys.stderr)
+            info(f"created {f}")
     return d
 
 
@@ -195,7 +236,7 @@ def ensure_locked_network(engine):
 def ensure_proxy(engine, profile_dir):
     allowlist = profile_dir / "allowlist"
     if subprocess.run([engine, "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
-        print(f"ocx: building {PROXY_IMAGE} (one-time)", file=sys.stderr)
+        info(f"building {PROXY_IMAGE} (one-time)")
         if subprocess.run([engine, "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
             die("proxy image build failed")
     subprocess.run([engine, "rm", "-f", PROXY_NAME], capture_output=True)
@@ -235,6 +276,7 @@ def main():
     shell = args.command == "shell"
     profile = resolve_profile(slug, args)
     locked = profile == "locked"
+    announce_profile(profile)
 
     if not args.dry_run:
         home.mkdir(parents=True, exist_ok=True)
@@ -245,7 +287,7 @@ def main():
         if not SHARED_CONFIG.exists():
             SHARED_CONFIG.parent.mkdir(parents=True, exist_ok=True)
             SHARED_CONFIG.write_text(template("opencode.jsonc"))
-            print(f"ocx: created {SHARED_CONFIG}", file=sys.stderr)
+            info(f"created {SHARED_CONFIG}")
         ensure_image(engine)
         if locked:
             profile_dir = ensure_locked_profile()
@@ -270,6 +312,8 @@ def main():
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
         "-v", f"{cwd}:/workspace:Z",
         "-w", "/workspace",
+        "-e", f"OCX_PROFILE={profile}",
+        *(["-e", f"PS1=(ocx:{profile}) \\w # "] if shell else []),
         *proxy_env,
         "-v", f"{home}:/root:Z",
         "-v", f"{SHARED_CONFIG}:/root/.config/opencode/opencode.json:ro,z",
