@@ -6,6 +6,7 @@ so these tests check what ocx asks Podman to do, not Podman itself.
 
 import argparse
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -106,6 +107,10 @@ class Podman(unittest.TestCase):
             cwd=self.project, env=env, capture_output=True, text=True,
         )
 
+    def run_profile(self, profile, *args, extra_env=None):
+        self.run_ocx("profile", "set", profile)
+        return self.run_ocx(*args, extra_env=extra_env)
+
     def podman_lines(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
@@ -113,14 +118,14 @@ class Podman(unittest.TestCase):
         return [line for line in self.podman_lines() if line.startswith("run -d --name ocx-proxy")][0]
 
     def test_open_command_has_no_proxy(self):
-        r = self.run_ocx("--profile", "open", "--dry-run")
+        r = self.run_profile("open", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("OCX_PROFILE=open", r.stdout)
         self.assertNotIn("ocx-isolated", r.stdout)
         self.assertNotIn("HTTPS_PROXY", r.stdout)
 
     def test_isolated_command_uses_network_proxy_and_managed_rules(self):
-        r = self.run_ocx("--profile", "isolated", "--dry-run")
+        r = self.run_profile("isolated", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--network ocx-isolated", r.stdout)
         self.assertIn("HTTPS_PROXY=http://10.250.250.2:8888", r.stdout)
@@ -128,13 +133,13 @@ class Podman(unittest.TestCase):
 
     def test_command_has_no_hook_mount_or_fixed_name(self):
         (self.project / ".git" / "hooks").mkdir(parents=True)
-        r = self.run_ocx("--profile", "open", "--dry-run")
+        r = self.run_profile("open", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("/.git/hooks", r.stdout)
         self.assertNotIn("--name", r.stdout)
 
     def test_isolated_start_seeds_profile_files(self):
-        r = self.run_ocx("--profile", "isolated")
+        r = self.run_profile("isolated")
         self.assertEqual(r.returncode, 0, r.stderr)
         profile = self.home / ".config" / "ocx" / "profiles" / "isolated"
         self.assertIn("registry", (profile / "allowlist").read_text())
@@ -144,7 +149,7 @@ class Podman(unittest.TestCase):
         profile = self.home / ".config" / "ocx" / "profiles" / "isolated"
         profile.mkdir(parents=True)
         (profile / "dns").write_text("9.9.9.9\n")
-        r = self.run_ocx("--profile", "isolated")
+        r = self.run_profile("isolated")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((profile / "dns").read_text(), "9.9.9.9\n")
 
@@ -152,22 +157,41 @@ class Podman(unittest.TestCase):
         profile = self.home / ".config" / "ocx" / "profiles" / "isolated"
         profile.mkdir(parents=True)
         (profile / "dns").write_text("1.1.1.1  # note\n")
-        r = self.run_ocx("--profile", "isolated")
+        r = self.run_profile("isolated")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--dns 1.1.1.1 --read-only", self.proxy_run())
 
     def test_comment_only_dns_file_adds_no_dns_flag(self):
-        r = self.run_ocx("--profile", "isolated")
+        r = self.run_profile("isolated")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("--dns", self.proxy_run())
 
     def test_failed_connect_removes_half_started_proxy(self):
-        r = self.run_ocx("--profile", "isolated", extra_env={"FAKE_CONNECT_FAIL": "1"})
+        r = self.run_profile("isolated", extra_env={"FAKE_CONNECT_FAIL": "1"})
         self.assertNotEqual(r.returncode, 0)
         lines = self.podman_lines()
         connect = next(i for i, line in enumerate(lines) if line.startswith("network connect"))
         removals = [i for i, line in enumerate(lines) if line == "rm -f ocx-proxy"]
         self.assertTrue(any(i > connect for i in removals), lines)
+
+    def test_last_isolated_session_tears_down_proxy_and_network(self):
+        r = self.run_profile("isolated")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.podman_lines()[-2:], ["rm -f ocx-proxy", "network rm ocx-isolated"])
+
+    def test_teardown_skipped_while_another_session_runs(self):
+        self.run_ocx("profile", "set", "isolated")
+        state = self.home / ".local" / "share" / "ocx"
+        state.mkdir(parents=True, exist_ok=True)
+        with open(state / "isolated-sessions.lock", "a") as other:
+            fcntl.flock(other, fcntl.LOCK_SH)
+            r = self.run_ocx()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("network rm ocx-isolated", self.podman_lines())
+
+    def test_profile_flag_is_gone(self):
+        r = self.run_ocx("--profile", "open", "--dry-run")
+        self.assertNotEqual(r.returncode, 0)
 
 
 if __name__ == "__main__":

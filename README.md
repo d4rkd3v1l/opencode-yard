@@ -33,7 +33,7 @@ ocx profile set isolated
 ocx profile list
 ```
 
-Use `ocx --profile <name>` to override the saved profile for one run.
+Switching is `ocx profile set <name>`; it applies to the folder from then on.
 
 ## Profiles
 
@@ -76,13 +76,13 @@ Other host-side files, in `~/.config/ocx/`:
 
 - `profiles/isolated/allowlist`: hostnames the isolated profile may reach, one
   regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all
-  isolated projects and keeps running between runs, so allowlist changes apply
-  only after `podman rm -f ocx-proxy`. That drops connections for any isolated
-  session still running, so restart when none is mid-task.
+  isolated projects and is removed when the last isolated session exits, so
+  changes apply on the next isolated run. To apply them to a session already
+  running, restart it with `podman rm -f ocx-proxy`; that drops connections
+  for any isolated session still running.
 - `profiles/isolated/dns`: optional DNS server for the proxy, one IP address,
   if the host's resolver is not suitable. Seeded with comments only, so the
-  host resolver is used by default. Restart with `podman rm -f ocx-proxy`
-  after editing.
+  host resolver is used by default. Takes effect on the next isolated run.
 
 Seeds are copied only when the target is missing. Edit `templates/` in the
 repo to change defaults for new projects.
@@ -112,5 +112,6 @@ repo to change defaults for new projects.
 ## Notes
 
 - Snapshots need a git repository. Commit or back up before large agent runs.
-- Stopped proxies are not cleaned up automatically; remove with
-  `podman rm -f ocx-proxy`.
+- The proxy and `ocx-isolated` network are removed when the last isolated
+  session exits. If ocx is killed with SIGKILL, they stay until the next
+  isolated run or exit; remove with `podman rm -f ocx-proxy`.
