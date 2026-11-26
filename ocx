@@ -235,13 +235,28 @@ def config_command(args, cwd):
         info("Config reset to the template.")
 
 
-def ensure_image():
-    if subprocess.run(["podman", "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
+def container_running(name):
+    state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
+    return state.stdout.strip() == "true"
+
+
+def tty_flags():
+    return ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
+
+
+def build_if_missing(tag, context, build_args=()):
+    if subprocess.run(["podman", "image", "inspect", tag], capture_output=True).returncode == 0:
         return
-    info(f"Building {LOCAL_IMAGE} (one-time).")
-    build = ["podman", "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
-    if subprocess.run(build).returncode != 0:
-        die("Image build failed.")
+    info(f"Building {tag} (one-time).")
+    if subprocess.run(["podman", "build", *build_args, "-t", tag, str(context)]).returncode != 0:
+        die(f"Image {tag} build failed.")
+
+
+def ensure_image():
+    build_if_missing(LOCAL_IMAGE, IMAGES / "opencode", [
+        "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}",
+        "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}",
+    ])
 
 
 def ensure_isolated_profile():
@@ -264,13 +279,9 @@ def ensure_isolated_network():
 
 def ensure_proxy(profile_dir):
     allowlist = profile_dir / "allowlist"
-    state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", PROXY_NAME], capture_output=True, text=True)
-    if state.stdout.strip() == "true":
+    if container_running(PROXY_NAME):
         return
-    if subprocess.run(["podman", "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
-        info(f"Building {PROXY_IMAGE} (one-time).")
-        if subprocess.run(["podman", "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
-            die("Proxy image build failed.")
+    build_if_missing(PROXY_IMAGE, IMAGES / "proxy")
     subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
     servers = [line.split("#")[0].strip() for line in (profile_dir / "dns").read_text().splitlines() if line.split("#")[0].strip()]
     dns = ["--dns", servers[0]] if servers else []
@@ -283,8 +294,8 @@ def ensure_proxy(profile_dir):
         "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
         PROXY_IMAGE,
     ])
-    if run.returncode != 0:
-        die("Could not start proxy container.")
+    if run.returncode != 0 or not container_running(PROXY_NAME):
+        die("Could not start proxy container. Check the allowlist and dns files.")
     if subprocess.run(["podman", "network", "connect", "--ip", PROXY_IP, ISOLATED_NETWORK, PROXY_NAME]).returncode != 0:
         subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
         die(f"Could not connect {PROXY_NAME} to {ISOLATED_NETWORK}.")
@@ -340,11 +351,9 @@ def kill_container(name):
 
 
 def shell_container(name, slug):
-    state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
-    if state.stdout.strip() != "true":
+    if not container_running(name):
         die("No session running in this folder. Start one with 'ocx'.")
-    tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
-    os.execvp("podman", ["podman", "exec", *tty, "-e", f"PS1=(ocx:{read_profile(slug)}) \\w # ", name, "sh"])
+    os.execvp("podman", ["podman", "exec", *tty_flags(), "-e", f"PS1=(ocx:{read_profile(slug)}) \\w # ", name, "sh"])
 
 
 def main():
@@ -396,9 +405,8 @@ def main():
         "-e", "NO_PROXY=localhost,127.0.0.1,::1", "-e", "no_proxy=localhost,127.0.0.1,::1",
     ] if isolated else []
 
-    tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
-        "podman", "run", "--rm", "--init", "--name", name, *tty,
+        "podman", "run", "--rm", "--init", "--name", name, *tty_flags(),
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",

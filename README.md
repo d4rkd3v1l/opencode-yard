@@ -80,13 +80,15 @@ Other host-side files, in `~/.config/ocx/`:
 
 - `profiles/isolated/allowlist`: hostnames the isolated profile may reach, one
   regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all
-  isolated folders and is removed when the last isolated session exits, so
-  changes apply on the next isolated run. To apply them to a session already
-  running, restart it with `podman rm -f ocx-proxy`; that drops connections
-  for any isolated session still running.
+  isolated folders and reads the allowlist only when it starts. It is removed
+  when the last isolated session exits, so changes apply once no isolated
+  session is running. To apply them sooner, restart it with
+  `podman rm -f ocx-proxy`; that drops connections for any isolated session
+  still running.
 - `profiles/isolated/dns`: optional DNS server for the proxy, one IP address,
   if the host's resolver is not suitable. Seeded with comments only, so the
-  host resolver is used by default. Takes effect on the next isolated run.
+  host resolver is used by default. Takes effect once no isolated session is
+  running.
 
 Seeds are copied only when the target is missing. Edit `templates/` in the
 repo to change defaults for new folders.

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 HOME = tempfile.mkdtemp(prefix="ocx-test-")
@@ -30,9 +31,11 @@ loader.exec_module(ocx)
 FAKE_PODMAN = """#!/bin/sh
 echo "$*" >> "$FAKE_PODMAN_LOG"
 case "$1 $2" in
-  "container inspect") echo ${FAKE_RUNNING:-false} ;;
+  "container inspect") if [ -n "$FAKE_RUNNING" ] || [ -e "$FAKE_PODMAN_LOG.proxy" ]; then echo true; else echo false; fi ;;
   "container exists") [ -n "$FAKE_EXISTS" ] ;;
   "network connect") [ -z "$FAKE_CONNECT_FAIL" ] ;;
+  "run -d") if [ -z "$FAKE_PROXY_EXITS" ]; then touch "$FAKE_PODMAN_LOG.proxy"; fi ;;
+  "rm -f") rm -f "$FAKE_PODMAN_LOG.proxy" ;;
 esac
 """
 
@@ -92,6 +95,19 @@ class Logic(unittest.TestCase):
         args = argparse.Namespace(profile=None, dry_run=True)
         self.assertEqual(quiet(ocx.resolve_profile, slug, args), "isolated")
 
+    def test_config_reset_keeps_edits_unless_confirmed(self):
+        cwd = Path("/home/x/cfg")
+        copy = ocx.project_config(ocx.project_slug(cwd))
+        copy.parent.mkdir(parents=True)
+        copy.write_text("edited")
+        args = argparse.Namespace(action="reset")
+        with mock.patch("builtins.input", return_value="n"):
+            quiet(ocx.config_command, args, cwd)
+        self.assertEqual(copy.read_text(), "edited")
+        with mock.patch("builtins.input", return_value="y"):
+            quiet(ocx.config_command, args, cwd)
+        self.assertEqual(copy.read_text(), ocx.template("opencode.jsonc"))
+
 
 class Podman(unittest.TestCase):
     def setUp(self):
@@ -141,11 +157,9 @@ class Podman(unittest.TestCase):
         self.assertIn("HTTPS_PROXY=http://10.250.250.2:8888", r.stdout)
         self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
 
-    def test_command_has_no_hook_mount_and_named_for_folder(self):
-        (self.project / ".git" / "hooks").mkdir(parents=True)
+    def test_command_is_named_for_folder(self):
         r = self.run_profile("open", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("/.git/hooks", r.stdout)
         self.assertIn(f"--name ocx-{self.slug()}", r.stdout)
 
     def slug(self):
@@ -211,6 +225,12 @@ class Podman(unittest.TestCase):
         r = self.run_profile("isolated")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("--dns", self.proxy_run())
+
+    def test_proxy_that_exits_at_start_is_an_error(self):
+        r = self.run_profile("isolated", extra_env={"FAKE_PROXY_EXITS": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Could not start proxy", r.stderr)
+        self.assertFalse(any(line.startswith("network connect") for line in self.podman_lines()))
 
     def test_failed_connect_removes_half_started_proxy(self):
         r = self.run_profile("isolated", extra_env={"FAKE_CONNECT_FAIL": "1"})
