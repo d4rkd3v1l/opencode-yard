@@ -66,6 +66,19 @@ class Logic(unittest.TestCase):
         quiet(ocx.check_mount, home / "code" / "app", False)
         quiet(ocx.check_mount, Path("/opt/app"), True)
 
+    def test_box_wraps_to_terminal_width(self):
+        os.environ.update(COLUMNS="40", NO_COLOR="1")
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                ocx.box(["word " * 20], ocx.RED)
+        finally:
+            os.environ.pop("COLUMNS")
+            os.environ.pop("NO_COLOR")
+        lines = buf.getvalue().splitlines()
+        self.assertGreater(len(lines), 3)
+        self.assertTrue(all(len(line) <= 40 for line in lines), lines)
+
     def test_saved_unknown_profile_is_not_used(self):
         slug = ocx.project_slug(Path("/home/x/old"))
         ocx.save_profile(slug, "locked")
@@ -167,7 +180,7 @@ class Podman(unittest.TestCase):
     def test_shell_fails_without_running_session(self):
         r = self.run_ocx("shell")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("no session running", r.stderr)
+        self.assertIn("No session running", r.stderr)
 
     def test_isolated_start_seeds_profile_files(self):
         r = self.run_profile("isolated")

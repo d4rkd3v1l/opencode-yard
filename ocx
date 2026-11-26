@@ -29,6 +29,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -68,6 +69,8 @@ def info(msg):
 
 
 def box(lines, code):
+    limit = shutil.get_terminal_size().columns - 4
+    lines = [part for line in lines for part in (textwrap.wrap(line, limit) or [""])]
     width = max(len(line) for line in lines)
     print(paint("╭" + "─" * (width + 2) + "╮", code), file=sys.stderr)
     for line in lines:
@@ -119,13 +122,13 @@ def parse(argv):
     cfg_sub.add_parser("reset", help="copy the template back (asks first)")
     args = p.parse_args(own)
     if args.command == "shell" and passthrough:
-        p.error("'shell' does not take arguments after --")
+        p.error("'shell' does not take arguments after '--'.")
     return args, passthrough
 
 
 def require_podman():
     if not shutil.which("podman"):
-        die("podman not found; install Podman (rootless) first")
+        die("Podman not found. Install Podman (rootless) first.")
 
 
 def check_mount(cwd, force):
@@ -137,8 +140,8 @@ def check_mount(cwd, force):
     else:
         return
     if not force:
-        die(f"refusing to mount: {reason}. cd into a project under {home}, or pass -f to force")
-    warn(f"forcing mount of {cwd} ({reason})")
+        die(f"Refusing to mount: {reason}. Change into a project under {home}, or pass -f to force.")
+    warn(f"Forcing mount of {cwd} ({reason}).")
 
 
 def project_slug(cwd):
@@ -173,22 +176,22 @@ def resolve_profile(slug, args):
     if saved in PROFILES:
         return saved
     if args.dry_run or not sys.stdin.isatty():
-        die("no profile set for this folder; run 'ocx profile set <name>'")
+        die("No profile set for this folder. Run 'ocx profile set <name>'.")
     box(
         ["No profile set for this folder. Choose one:", ""]
-        + [f"{name:<8} {desc}" for name, desc in PROFILES.items()],
+        + [f"{name:<8} - {desc}" for name, desc in PROFILES.items()],
         CYAN,
     )
     choice = ""
     while choice not in PROFILES:
         choice = input("profile: ").strip()
     save_profile(slug, choice)
-    info(f"saved profile {choice} for this folder")
+    info(f"Saved profile {choice} for this folder.")
     return choice
 
 
 def announce_profile(profile):
-    box([f"PROFILE: {profile.upper()} - {PROFILES[profile]}"], YELLOW if profile == "isolated" else GREEN)
+    box([f"Profile: {profile} - {PROFILES[profile]}."], YELLOW if profile == "isolated" else GREEN)
 
 
 def profile_command(args, cwd):
@@ -200,7 +203,7 @@ def profile_command(args, cwd):
             print(f"{name}: {desc}")
     else:
         save_profile(slug, args.name)
-        info(f"profile for {cwd} set to {args.name}")
+        info(f"Profile for {cwd} set to {args.name}.")
 
 
 def config_command(args, cwd):
@@ -210,7 +213,7 @@ def config_command(args, cwd):
         print(copy)
     elif args.action == "diff":
         if not copy.exists():
-            info("no config copy yet; it is created on the first run in this folder")
+            info("No config copy yet. It is created on the first run in this folder.")
             return
         lines = list(difflib.unified_diff(
             template("opencode.jsonc").splitlines(),
@@ -220,7 +223,7 @@ def config_command(args, cwd):
             lineterm="",
         ))
         if not lines:
-            info("config matches the template")
+            info("Config matches the template.")
             return
         for line in lines:
             if line.startswith("+") and not line.startswith("+++"):
@@ -233,22 +236,22 @@ def config_command(args, cwd):
                 code = None
             print(paint(line, code, sys.stdout) if code else line)
     else:
-        answer = input(f"reset {copy} to the template? [y/N] ").strip().lower()
+        answer = input(f"Reset {copy} to the template? [y/N] ").strip().lower()
         if answer != "y":
-            info("cancelled")
+            info("Cancelled.")
             return
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_text(template("opencode.jsonc"))
-        info("config reset to the template")
+        info("Config reset to the template.")
 
 
 def ensure_image():
     if subprocess.run(["podman", "image", "inspect", LOCAL_IMAGE], capture_output=True).returncode == 0:
         return
-    info(f"building {LOCAL_IMAGE} (one-time)")
+    info(f"Building {LOCAL_IMAGE} (one-time).")
     build = ["podman", "build", "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}", "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}", "-t", LOCAL_IMAGE, str(IMAGES / "opencode")]
     if subprocess.run(build).returncode != 0:
-        die("image build failed")
+        die("Image build failed.")
 
 
 def ensure_isolated_profile():
@@ -258,7 +261,7 @@ def ensure_isolated_profile():
         f = d / name
         if not f.exists():
             f.write_text(template("isolated", name))
-            info(f"created {f}")
+            info(f"Created {f}.")
     return d
 
 
@@ -266,7 +269,7 @@ def ensure_isolated_network():
     if subprocess.run(["podman", "network", "inspect", ISOLATED_NETWORK], capture_output=True).returncode == 0:
         return
     if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", "--subnet", ISOLATED_SUBNET, ISOLATED_NETWORK]).returncode != 0:
-        die(f"could not create internal network {ISOLATED_NETWORK}")
+        die(f"Could not create internal network {ISOLATED_NETWORK}.")
 
 
 def ensure_proxy(profile_dir):
@@ -275,9 +278,9 @@ def ensure_proxy(profile_dir):
     if state.stdout.strip() == "true":
         return
     if subprocess.run(["podman", "image", "inspect", PROXY_IMAGE], capture_output=True).returncode != 0:
-        info(f"building {PROXY_IMAGE} (one-time)")
+        info(f"Building {PROXY_IMAGE} (one-time).")
         if subprocess.run(["podman", "build", "-t", PROXY_IMAGE, str(IMAGES / "proxy")]).returncode != 0:
-            die("proxy image build failed")
+            die("Proxy image build failed.")
     subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
     servers = [line.split("#")[0].strip() for line in (profile_dir / "dns").read_text().splitlines() if line.split("#")[0].strip()]
     dns = ["--dns", servers[0]] if servers else []
@@ -291,10 +294,10 @@ def ensure_proxy(profile_dir):
         PROXY_IMAGE,
     ])
     if run.returncode != 0:
-        die("could not start proxy container")
+        die("Could not start proxy container.")
     if subprocess.run(["podman", "network", "connect", "--ip", PROXY_IP, ISOLATED_NETWORK, PROXY_NAME]).returncode != 0:
         subprocess.run(["podman", "rm", "-f", PROXY_NAME], capture_output=True)
-        die(f"could not connect {PROXY_NAME} to {ISOLATED_NETWORK}")
+        die(f"Could not connect {PROXY_NAME} to {ISOLATED_NETWORK}.")
 
 
 @contextlib.contextmanager
@@ -339,17 +342,17 @@ def run(cmd):
 
 def kill_container(name):
     if subprocess.run(["podman", "container", "exists", name]).returncode != 0:
-        info("no container for this folder")
+        info("No container for this folder.")
         return
     if subprocess.run(["podman", "rm", "-f", name]).returncode != 0:
-        die(f"could not remove {name}")
-    info(f"removed {name}")
+        die(f"Could not remove {name}.")
+    info(f"Removed {name}.")
 
 
 def shell_container(name, slug):
     state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
     if state.stdout.strip() != "true":
-        die("no session running in this folder; start one with 'ocx'")
+        die("No session running in this folder. Start one with 'ocx'.")
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     os.execvp("podman", ["podman", "exec", *tty, "-e", f"PS1=(ocx:{read_profile(slug)}) \\w # ", name, "sh"])
 
@@ -383,7 +386,7 @@ def main():
 
     if not args.dry_run:
         if subprocess.run(["podman", "container", "exists", name]).returncode == 0:
-            die("a container for this folder already exists: either a session is still running, or it was left behind by a killed one. Run 'ocx kill' to remove it.")
+            die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocx kill' to remove it.")
         home.mkdir(parents=True, exist_ok=True)
         cli_config = home / ".config" / "opencode" / "cli.json"
         if not cli_config.exists():
@@ -393,7 +396,7 @@ def main():
         if not copy.exists():
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_text(template("opencode.jsonc"))
-            info(f"created {copy}")
+            info(f"Created {copy}.")
         ensure_image()
 
     proxy_env = [
