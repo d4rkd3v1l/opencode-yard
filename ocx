@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """ocx - run OpenCode in a container, scoped to the current directory.
 
-  ocx                  OpenCode TUI in $PWD (mounted at /workspace)
+  ocx                  OpenCode TUI in $PWD, mounted at /workspace (rw)
   ocx shell            sh inside this folder's running session
   ocx kill             remove this folder's container, running or stale
-  ocx -- <args...>     pass args to opencode, e.g. ocx -- run "fix the tests"
   ocx --dry-run ...    print the container command instead of running it
   ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
 
-Images and templates live beside this script: images/ and templates/.
-Per-project state (as /root): ~/.local/share/ocx/<name>-<hash>/home
-Per-project profile:          ~/.local/share/ocx/<name>-<hash>.profile
-Profiles and isolated allowlist (host only): ~/.config/ocx/profiles/<name>/
-Baseline rules, read-only:    templates/managed.json, mounted at /etc/opencode
+Paths:
+  images/                                   image Dockerfiles
+  templates/                                config seeds
+  templates/managed.json                    rules, mounted at /etc/opencode (ro)
+  ~/.local/share/ocx/<name>-<hash>/home     state, mounted at /root (rw)
+  ~/.local/share/ocx/<name>-<hash>.profile  per-folder profile
+  ~/.config/ocx/profiles/<name>/            profiles and isolated allowlist
 
 Colours are used on a terminal; set NO_COLOR to turn them off.
 """
@@ -95,15 +96,7 @@ def template(*parts):
     return TEMPLATES.joinpath(*parts).read_text()
 
 
-def split_args(argv):
-    if "--" in argv:
-        i = argv.index("--")
-        return argv[:i], argv[i + 1:]
-    return argv, []
-
-
 def parse(argv):
-    own, passthrough = split_args(argv)
     p = argparse.ArgumentParser(prog="ocx", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
@@ -120,10 +113,7 @@ def parse(argv):
     cfg_sub.add_parser("path", help="print where this folder's copy lives")
     cfg_sub.add_parser("diff", help="show how the copy differs from the template")
     cfg_sub.add_parser("reset", help="copy the template back (asks first)")
-    args = p.parse_args(own)
-    if args.command == "shell" and passthrough:
-        p.error("'shell' does not take arguments after '--'.")
-    return args, passthrough
+    return p.parse_args(argv)
 
 
 def require_podman():
@@ -140,7 +130,7 @@ def check_mount(cwd, force):
     else:
         return
     if not force:
-        die(f"Refusing to mount: {reason}. Change into a project under {home}, or pass -f to force.")
+        die(f"Refusing to mount: {reason}. Change into a folder under {home}, or pass -f to force.")
     warn(f"Forcing mount of {cwd} ({reason}).")
 
 
@@ -184,26 +174,26 @@ def resolve_profile(slug, args):
     )
     choice = ""
     while choice not in PROFILES:
-        choice = input("profile: ").strip()
+        choice = input("Profile: ").strip()
     save_profile(slug, choice)
     info(f"Saved profile {choice} for this folder.")
     return choice
 
 
 def announce_profile(profile):
-    box([f"Profile: {profile} - {PROFILES[profile]}."], YELLOW if profile == "isolated" else GREEN)
+    box([f"Profile: {profile} - {PROFILES[profile]}."], CYAN if profile == "isolated" else GREEN)
 
 
 def profile_command(args, cwd):
     slug = project_slug(cwd)
     if args.action in (None, "show"):
-        print(read_profile(slug) or "none")
+        print(read_profile(slug) or "No profile set for this folder.")
     elif args.action == "list":
         for name, desc in PROFILES.items():
-            print(f"{name}: {desc}")
+            print(f"{name} - {desc}")
     else:
         save_profile(slug, args.name)
-        info(f"Profile for {cwd} set to {args.name}.")
+        info(f"Saved profile {args.name} for this folder.")
 
 
 def config_command(args, cwd):
@@ -358,7 +348,7 @@ def shell_container(name, slug):
 
 
 def main():
-    args, passthrough = parse(sys.argv[1:])
+    args = parse(sys.argv[1:])
     cwd = Path.cwd().resolve()
 
     if args.command == "profile":
@@ -379,14 +369,13 @@ def main():
         return
 
     check_mount(cwd, args.force)
+    if not args.dry_run and subprocess.run(["podman", "container", "exists", name]).returncode == 0:
+        die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocx kill' to remove it.")
     home = project_home(slug)
     profile = resolve_profile(slug, args)
     isolated = profile == "isolated"
-    announce_profile(profile)
 
     if not args.dry_run:
-        if subprocess.run(["podman", "container", "exists", name]).returncode == 0:
-            die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocx kill' to remove it.")
         home.mkdir(parents=True, exist_ok=True)
         cli_config = home / ".config" / "opencode" / "cli.json"
         if not cli_config.exists():
@@ -398,6 +387,7 @@ def main():
             copy.write_text(template("opencode.jsonc"))
             info(f"Created {copy}.")
         ensure_image()
+    announce_profile(profile)
 
     proxy_env = [
         "--network", ISOLATED_NETWORK,
@@ -421,7 +411,6 @@ def main():
         "-v", f"{TEMPLATES / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         "--entrypoint", "/usr/local/bin/opencode",
         LOCAL_IMAGE,
-        *passthrough,
     ]
 
     if args.dry_run:

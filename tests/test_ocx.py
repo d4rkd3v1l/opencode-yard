@@ -92,10 +92,6 @@ class Logic(unittest.TestCase):
         args = argparse.Namespace(profile=None, dry_run=True)
         self.assertEqual(quiet(ocx.resolve_profile, slug, args), "isolated")
 
-    def test_shell_rejects_arguments_after_dashes(self):
-        with self.assertRaises(SystemExit):
-            quiet(ocx.parse, ["shell", "--", "ls"])
-
 
 class Podman(unittest.TestCase):
     def setUp(self):
@@ -160,6 +156,12 @@ class Podman(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("ocx kill", r.stderr)
         self.assertFalse(any(line.startswith("run --rm") for line in self.podman_lines()))
+
+    def test_container_check_runs_before_profile_lookup(self):
+        r = self.run_ocx(extra_env={"FAKE_EXISTS": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already exists", r.stderr)
+        self.assertNotIn("No profile set", r.stderr)
 
     def test_kill_removes_folder_container(self):
         r = self.run_ocx("kill", extra_env={"FAKE_EXISTS": "1"})

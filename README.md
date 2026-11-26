@@ -1,6 +1,6 @@
 # ocx
 
-Run OpenCode in a container, scoped to the current project folder.
+Run OpenCode in a container, scoped to the current folder.
 
 ## Requirements
 
@@ -17,11 +17,10 @@ ln -s <ocx-dir>/ocx ~/.local/bin/ocx   # or any directory on your PATH
 ## Usage
 
 ```sh
-cd <your-project>
+cd <your-folder>
 ocx                    # OpenCode TUI for this folder
 ocx shell              # sh inside the running session (fails if none)
 ocx kill               # remove this folder's container, running or stale
-ocx -- run "explain"   # pass arguments to opencode
 ocx --dry-run          # print the container command only
 ```
 
@@ -56,12 +55,12 @@ profile.
 A folder saved with an unknown profile name (for example `locked` from an
 older version) asks again on its next run.
 
-Projects outside `$HOME`, `$HOME` itself, and dot-directories under `$HOME`
+Folders outside `$HOME`, `$HOME` itself, and dot-directories under `$HOME`
 are refused. Override with `-f`.
 
 ## Configuration
 
-Each project gets its own copy of the OpenCode config, seeded once from
+Each folder gets its own copy of the OpenCode config, seeded once from
 `templates/opencode.jsonc` on its first run. Edit it freely; it is never
 reseeded automatically.
 
@@ -71,8 +70,8 @@ ocx config diff     # how it differs from the template
 ocx config reset    # copy the template back (asks first)
 ```
 
-Baseline rules that apply to every project are in `templates/managed.json`.
-They are mounted read-only at `/etc/opencode/opencode.json`, so the project
+Baseline rules that apply to every folder are in `templates/managed.json`.
+They are mounted read-only at `/etc/opencode/opencode.json`, so the folder's
 copy can't remove them. `git push` is denied and `rm`, `git reset --hard` and
 `git clean` ask first. These are guardrails, not a boundary: a creative
 command can get past a pattern.
@@ -81,7 +80,7 @@ Other host-side files, in `~/.config/ocx/`:
 
 - `profiles/isolated/allowlist`: hostnames the isolated profile may reach, one
   regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all
-  isolated projects and is removed when the last isolated session exits, so
+  isolated folders and is removed when the last isolated session exits, so
   changes apply on the next isolated run. To apply them to a session already
   running, restart it with `podman rm -f ocx-proxy`; that drops connections
   for any isolated session still running.
@@ -90,28 +89,26 @@ Other host-side files, in `~/.config/ocx/`:
   host resolver is used by default. Takes effect on the next isolated run.
 
 Seeds are copied only when the target is missing. Edit `templates/` in the
-repo to change defaults for new projects.
+repo to change defaults for new folders.
 
 ## Security model
 
 - The container runs read-only with all capabilities dropped and no privilege
   escalation.
-- Only the project folder and a per-project state folder are writable, plus
-  `/tmp`.
-- The agent can write anything in the project folder, including `.git/config`
+- Only the folder and a per-folder state folder are writable, plus `/tmp`.
+- The agent can write anything in the folder, including `.git/config`
   and `.git/hooks`. Review git config and hooks before running git on the host.
 - **Network is the only hard boundary, and only in isolated.** The isolated
   profile has no route to the internet except through the proxy. The proxy
   only forwards `CONNECT` to port 443 for allowlisted hosts. The open profile
-  has full network access, so anything in the project folder can leave the
-  machine.
-- All isolated projects share the `ocx-isolated` network, so one project's
+  has full network access, so anything in the folder can leave the machine.
+- All isolated folders share the `ocx-isolated` network, so one folder's
   containers can reach another's.
 - The `git push` deny and the `rm` / `git reset --hard` / `git clean` ask
   rules are guardrails, not a boundary. They are read from the baseline file,
-  which a project cannot remove, but a creative command can get past a
+  which the agent cannot remove, but a creative command can get past a
   pattern.
-- Anything in the project folder is visible to the agent, including secrets
+- Anything in the folder is visible to the agent, including secrets
   such as a token in a remote URL in `.git/config` or a `.env` file.
 
 ## Notes
