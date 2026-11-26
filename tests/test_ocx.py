@@ -30,7 +30,8 @@ loader.exec_module(ocx)
 FAKE_PODMAN = """#!/bin/sh
 echo "$*" >> "$FAKE_PODMAN_LOG"
 case "$1 $2" in
-  "container inspect") echo false ;;
+  "container inspect") echo ${FAKE_RUNNING:-false} ;;
+  "container exists") [ -n "$FAKE_EXISTS" ] ;;
   "network connect") [ -z "$FAKE_CONNECT_FAIL" ] ;;
 esac
 """
@@ -131,12 +132,42 @@ class Podman(unittest.TestCase):
         self.assertIn("HTTPS_PROXY=http://10.250.250.2:8888", r.stdout)
         self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
 
-    def test_command_has_no_hook_mount_or_fixed_name(self):
+    def test_command_has_no_hook_mount_and_named_for_folder(self):
         (self.project / ".git" / "hooks").mkdir(parents=True)
         r = self.run_profile("open", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("/.git/hooks", r.stdout)
-        self.assertNotIn("--name", r.stdout)
+        self.assertIn(f"--name ocx-{self.slug()}", r.stdout)
+
+    def slug(self):
+        return ocx.project_slug(self.project.resolve())
+
+    def test_start_refuses_when_folder_container_exists(self):
+        r = self.run_profile("open", extra_env={"FAKE_EXISTS": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ocx kill", r.stderr)
+        self.assertFalse(any(line.startswith("run --rm") for line in self.podman_lines()))
+
+    def test_kill_removes_folder_container(self):
+        r = self.run_ocx("kill", extra_env={"FAKE_EXISTS": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.podman_lines()[-1], f"rm -f ocx-{self.slug()}")
+
+    def test_kill_without_container_does_nothing(self):
+        r = self.run_ocx("kill")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(line.startswith("rm -f") for line in self.podman_lines()))
+
+    def test_shell_attaches_to_running_session(self):
+        r = self.run_ocx("shell", extra_env={"FAKE_RUNNING": "true"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.podman_lines()[-1].split()[:2], ["exec", "-i"])
+        self.assertIn(f"ocx-{self.slug()} sh", self.podman_lines()[-1])
+
+    def test_shell_fails_without_running_session(self):
+        r = self.run_ocx("shell")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no session running", r.stderr)
 
     def test_isolated_start_seeds_profile_files(self):
         r = self.run_profile("isolated")

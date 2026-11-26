@@ -2,7 +2,8 @@
 """ocx - run OpenCode in a container, scoped to the current directory.
 
   ocx                  OpenCode TUI in $PWD (mounted at /workspace)
-  ocx shell            sh in the same container setup
+  ocx shell            sh inside this folder's running session
+  ocx kill             remove this folder's container, running or stale
   ocx -- <args...>     pass args to opencode, e.g. ocx -- run "fix the tests"
   ocx --dry-run ...    print the container command instead of running it
   ocx -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
@@ -104,7 +105,8 @@ def parse(argv):
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
     sub = p.add_subparsers(dest="command")
-    sub.add_parser("shell", help="open sh in the same container setup")
+    sub.add_parser("shell", help="open sh inside this folder's running session")
+    sub.add_parser("kill", help="remove this folder's container, running or stale")
     prof = sub.add_parser("profile", help="show, list or set this folder's profile")
     prof_sub = prof.add_subparsers(dest="action")
     prof_sub.add_parser("show", help="print this folder's profile (default)")
@@ -335,6 +337,23 @@ def run(cmd):
         signal.signal(signal.SIGINT, old)
 
 
+def kill_container(name):
+    if subprocess.run(["podman", "container", "exists", name]).returncode != 0:
+        info("no container for this folder")
+        return
+    if subprocess.run(["podman", "rm", "-f", name]).returncode != 0:
+        die(f"could not remove {name}")
+    info(f"removed {name}")
+
+
+def shell_container(name, slug):
+    state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
+    if state.stdout.strip() != "true":
+        die("no session running in this folder; start one with 'ocx'")
+    tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
+    os.execvp("podman", ["podman", "exec", *tty, "-e", f"PS1=(ocx:{read_profile(slug)}) \\w # ", name, "sh"])
+
+
 def main():
     args, passthrough = parse(sys.argv[1:])
     cwd = Path.cwd().resolve()
@@ -347,16 +366,24 @@ def main():
         return
 
     require_podman()
-    check_mount(cwd, args.force)
-
     slug = project_slug(cwd)
+    name = f"ocx-{slug}"
+    if args.command == "kill":
+        kill_container(name)
+        return
+    if args.command == "shell":
+        shell_container(name, slug)
+        return
+
+    check_mount(cwd, args.force)
     home = project_home(slug)
-    shell = args.command == "shell"
     profile = resolve_profile(slug, args)
     isolated = profile == "isolated"
     announce_profile(profile)
 
     if not args.dry_run:
+        if subprocess.run(["podman", "container", "exists", name]).returncode == 0:
+            die("a container for this folder already exists: either a session is still running, or it was left behind by a killed one. Run 'ocx kill' to remove it.")
         home.mkdir(parents=True, exist_ok=True)
         cli_config = home / ".config" / "opencode" / "cli.json"
         if not cli_config.exists():
@@ -378,7 +405,7 @@ def main():
 
     tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
     cmd = [
-        "podman", "run", "--rm", "--init", *tty,
+        "podman", "run", "--rm", "--init", "--name", name, *tty,
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -386,11 +413,10 @@ def main():
         "-v", f"{cwd}:/workspace:z",
         "-w", "/workspace",
         "-e", f"OCX_PROFILE={profile}",
-        *(["-e", f"PS1=(ocx:{profile}) \\w # "] if shell else []),
         *proxy_env,
         "-v", f"{home}:/root:z",
         "-v", f"{TEMPLATES / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
-        "--entrypoint", "sh" if shell else "/usr/local/bin/opencode",
+        "--entrypoint", "/usr/local/bin/opencode",
         LOCAL_IMAGE,
         *passthrough,
     ]

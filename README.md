@@ -19,10 +19,15 @@ ln -s <ocx-dir>/ocx ~/.local/bin/ocx   # or any directory on your PATH
 ```sh
 cd <your-project>
 ocx                    # OpenCode TUI for this folder
-ocx shell              # sh in the same container
+ocx shell              # sh inside the running session (fails if none)
+ocx kill               # remove this folder's container, running or stale
 ocx -- run "explain"   # pass arguments to opencode
 ocx --dry-run          # print the container command only
 ```
+
+One session runs per folder. Use tmux tabs or windows for more. If `ocx`
+refuses to start because a container for the folder exists, a session is
+still running or a killed one left its container behind; `ocx kill` removes it.
 
 The first run in a folder asks for a profile. Change it later with:
 
@@ -114,4 +119,4 @@ repo to change defaults for new projects.
 - Snapshots need a git repository. Commit or back up before large agent runs.
 - The proxy and `ocx-isolated` network are removed when the last isolated
   session exits. If ocx is killed with SIGKILL, they stay until the next
-  isolated run or exit; remove with `podman rm -f ocx-proxy`.
+  isolated run finishes; remove sooner with `podman rm -f ocx-proxy`.
