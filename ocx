@@ -66,7 +66,7 @@ def paint(text, code, stream=sys.stderr):
 
 
 def info(msg):
-    print(f"{paint('ocx:', BOLD)} {msg}", file=sys.stderr)
+    print(f"{paint('INFO:', BOLD)} {msg}", file=sys.stderr)
 
 
 def box(lines, code):
@@ -80,11 +80,11 @@ def box(lines, code):
 
 
 def warn(msg):
-    box([f"WARNING: {msg}"], YELLOW)
+    print(paint(f"WARNING: {msg}", YELLOW), file=sys.stderr)
 
 
 def error(msg):
-    box([f"ERROR: {msg}"], RED)
+    print(paint(f"ERROR: {msg}", RED), file=sys.stderr)
 
 
 def die(msg):
