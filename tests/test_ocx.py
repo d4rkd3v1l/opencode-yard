@@ -106,7 +106,17 @@ class Logic(unittest.TestCase):
         self.assertEqual(copy.read_text(), "edited")
         with mock.patch("builtins.input", return_value="y"):
             quiet(ocx.config_command, args, cwd)
-        self.assertEqual(copy.read_text(), ocx.template("opencode.jsonc"))
+        self.assertEqual(copy.read_text(), ocx.config_seed().read_text())
+
+    def test_host_config_is_the_seed_when_present(self):
+        host = Path(HOME) / ".config" / "ocx" / "opencode.jsonc"
+        self.assertEqual(ocx.config_seed(), ocx.TEMPLATES / "opencode.jsonc")
+        host.parent.mkdir(parents=True, exist_ok=True)
+        host.write_text('{"plugins": []}\n')
+        try:
+            self.assertEqual(ocx.config_seed(), host)
+        finally:
+            host.unlink()
 
 
 class Podman(unittest.TestCase):

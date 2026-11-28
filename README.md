@@ -60,14 +60,15 @@ are refused. Override with `-f`.
 
 ## Configuration
 
-Each folder gets its own copy of the OpenCode config, seeded once from
-`templates/opencode.jsonc` on its first run. Edit it freely; it is never
-reseeded automatically.
+Each folder gets its own copy of the OpenCode config, seeded once on its first
+run from `~/.config/ocx/opencode.jsonc` (your plugins, MCP servers and other
+settings). If that file doesn't exist, `templates/opencode.jsonc` is used.
+Edit a folder's copy freely; it is never reseeded automatically.
 
 ```sh
 ocx config path     # where this folder's copy lives
-ocx config diff     # how it differs from the template
-ocx config reset    # copy the template back (asks first)
+ocx config diff     # how it differs from the seed
+ocx config reset    # copy the seed back (asks first)
 ```
 
 Baseline rules that apply to every folder are in `templates/managed.json`.
@@ -78,6 +79,7 @@ command can get past a pattern.
 
 Other host-side files, in `~/.config/ocx/`:
 
+- `opencode.jsonc`: the config seed for new folders, as described above.
 - `profiles/isolated/allowlist`: hostnames the isolated profile may reach, one
   regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all
   isolated folders and reads the allowlist only when it starts. It is removed
@@ -90,8 +92,9 @@ Other host-side files, in `~/.config/ocx/`:
   host resolver is used by default. Takes effect once no isolated session is
   running.
 
-Seeds are copied only when the target is missing. Edit `templates/` in the
-repo to change defaults for new folders.
+Seeds are copied only when the target is missing. Edit `~/.config/ocx/` on
+your host to change defaults for new folders; `templates/` in the repo is the
+fallback.
 
 ## Security model
 

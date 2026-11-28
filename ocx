@@ -9,7 +9,8 @@
 
 Paths:
   images/                                   image Dockerfiles
-  templates/                                config seeds
+  ~/.config/ocx/opencode.jsonc              your config seed (optional)
+  templates/opencode.jsonc                  fallback config seed
   templates/managed.json                    rules, mounted at /etc/opencode (ro)
   ~/.local/share/ocx/<name>-<hash>/home     state, mounted at /root (rw)
   ~/.local/share/ocx/<name>-<hash>.profile  per-folder profile
@@ -96,6 +97,11 @@ def template(*parts):
     return TEMPLATES.joinpath(*parts).read_text()
 
 
+def config_seed():
+    host = CONFIG_ROOT / "opencode.jsonc"
+    return host if host.exists() else TEMPLATES / "opencode.jsonc"
+
+
 def parse(argv):
     p = argparse.ArgumentParser(prog="ocx", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
@@ -111,8 +117,8 @@ def parse(argv):
     cfg = sub.add_parser("config", help="this folder's OpenCode config copy")
     cfg_sub = cfg.add_subparsers(dest="action", required=True)
     cfg_sub.add_parser("path", help="print where this folder's copy lives")
-    cfg_sub.add_parser("diff", help="show how the copy differs from the template")
-    cfg_sub.add_parser("reset", help="copy the template back (asks first)")
+    cfg_sub.add_parser("diff", help="show how the copy differs from the seed")
+    cfg_sub.add_parser("reset", help="copy the seed back (asks first)")
     return p.parse_args(argv)
 
 
@@ -206,14 +212,14 @@ def config_command(args, cwd):
             info("No config copy yet. It is created on the first run in this folder.")
             return
         lines = list(difflib.unified_diff(
-            template("opencode.jsonc").splitlines(),
+            config_seed().read_text().splitlines(),
             copy.read_text().splitlines(),
-            fromfile="template",
+            fromfile=str(config_seed()),
             tofile=str(copy),
             lineterm="",
         ))
         if not lines:
-            info("Config matches the template.")
+            info("Config matches the seed.")
             return
         for line in lines:
             if line.startswith("+") and not line.startswith("+++"):
@@ -226,13 +232,13 @@ def config_command(args, cwd):
                 code = None
             print(paint(line, code, sys.stdout) if code else line)
     else:
-        answer = input(f"Reset {copy} to the template? [y/N] ").strip().lower()
+        answer = input(f"Reset {copy} to the seed? [y/N] ").strip().lower()
         if answer != "y":
             info("Cancelled.")
             return
         copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_text(template("opencode.jsonc"))
-        info("Config reset to the template.")
+        copy.write_text(config_seed().read_text())
+        info("Config reset to the seed.")
 
 
 def container_running(name):
@@ -393,7 +399,7 @@ def main():
         copy = project_config(slug)
         if not copy.exists():
             copy.parent.mkdir(parents=True, exist_ok=True)
-            copy.write_text(template("opencode.jsonc"))
+            copy.write_text(config_seed().read_text())
             info(f"Created {copy}.")
         ensure_image()
     announce_profile(profile)
