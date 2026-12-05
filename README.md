@@ -2,7 +2,9 @@
 
 Run OpenCode in a container, scoped to the current folder. A light enclosure, not a jail: the folder is the yard, and only the network in isolated seeds is a hard boundary.
 
-Not affiliated with OpenCode. The `ocy` on crates.io and PyPI is a different project; this one is not published there.
+This is early-stage software. Much of the code was written with AI assistance and reviewed by hand; the proxy has been tested with a fake Podman and one real smoke test. Review it yourself before you rely on it for sensitive work.
+
+Not affiliated with OpenCode.
 
 ## Requirements
 
@@ -12,7 +14,7 @@ Not affiliated with OpenCode. The `ocy` on crates.io and PyPI is a different pro
 ## Setup
 
 ```sh
-git clone <this repo> <ocy-dir>
+git clone https://github.com/d4rkd3v1l/opencode-yard <ocy-dir>
 ln -s <ocy-dir>/ocy ~/.local/bin/ocy   # or any directory on your PATH
 ```
 
@@ -59,13 +61,13 @@ ocy seed path          # the seed directory for this folder
 
 ```toml
 network = "isolated"     # "open" or "isolated"
-dns = ""                 # optional, one IP address for the proxy; empty uses the host resolver
+dns = ""                 # used only when isolated; optional, one IP address; empty uses the host resolver
 allowlist = [
   '^registry\.npmjs\.org$',   # one regex per host, used when network is "isolated"
 ]
 ```
 
-- `network` and `allowlist` are required. `dns` is optional.
+- `network` and `allowlist` are required. `dns` is optional and only used when isolated.
 - Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops the start. It never falls back to open.
 - Each allowlist entry must start with `^` and end with `$`, and be a valid extended regex. Matching is case-insensitive against the host name.
 - `allowlist` is ignored when `network = "open"`.
