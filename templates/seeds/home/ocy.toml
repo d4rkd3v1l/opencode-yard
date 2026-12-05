@@ -1,0 +1,3 @@
+# Open network: the agent can reach any host. allowlist is ignored.
+network = "open"
+allowlist = []

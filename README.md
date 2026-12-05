@@ -1,124 +1,120 @@
-# ocx
+# opencode-yard (`ocy`)
 
-Run OpenCode in a container, scoped to the current folder.
+Run OpenCode in a container, scoped to the current folder. A light enclosure, not a jail: the folder is the yard, and only the network in isolated seeds is a hard boundary.
+
+Not affiliated with OpenCode.
 
 ## Requirements
 
-- Python 3, git
+- Python 3.11 or newer, git
 - Podman (rootless)
 
 ## Setup
 
 ```sh
-git clone <this repo> <ocx-dir>
-ln -s <ocx-dir>/ocx ~/.local/bin/ocx   # or any directory on your PATH
+git clone <this repo> <ocy-dir>
+ln -s <ocy-dir>/ocy ~/.local/bin/ocy   # or any directory on your PATH
 ```
 
 ## Usage
 
 ```sh
 cd <your-folder>
-ocx                    # OpenCode TUI for this folder
-ocx shell              # sh inside the running session (fails if none)
-ocx kill               # remove this folder's container, running or stale
-ocx --dry-run          # print the container command only
+ocy                    # OpenCode TUI for this folder
+ocy shell              # sh inside the running session (fails if none)
+ocy kill               # remove this folder's container, proxy and network, running or stale
+ocy --dry-run          # print the container command only
 ```
 
-One session runs per folder. Use tmux tabs or windows for more. If `ocx`
-refuses to start because a container for the folder exists, a session is
-still running or a killed one left its container behind; `ocx kill` removes it.
+One session runs per folder. Use tmux tabs or windows for more. If `ocy` refuses to start because a container for the folder exists, a session is still running or a killed one left its container behind; `ocy kill` removes it.
 
-The first run in a folder asks for a profile. Change it later with:
+## Seeds
+
+A seed is a complete set of settings: the OpenCode config, CLI preferences, network policy and guardrails. You choose one per folder, and it is copied into that folder once.
+
+The first run in a folder asks for a seed. Two are shipped:
+
+- **home**: open network, for private projects.
+- **work**: isolated network, only allowlisted hosts. Put your company's provider host in its allowlist before using it.
+
+Seeds live in `~/.config/ocy/seeds/<name>/`. A shipped seed is copied there the first time you start a session or set a seed, if the directory is missing. A dry run reads shipped seeds without creating anything. After that the host copy is yours to edit. Each seed contains:
+
+| File | Purpose | Where it goes in a folder |
+| --- | --- | --- |
+| `opencode.jsonc` | OpenCode config: providers, models, MCP servers | `home/.config/opencode/opencode.json` (agent can edit) |
+| `cli.json` | Terminal preferences | `home/.config/opencode/cli.json` (agent can edit) |
+| `ocy.toml` | Network policy, see below | `ocy.toml`, not mounted into the agent |
+| `managed.json` | Guardrails, see Security model | `managed.json`, mounted read-only at `/etc/opencode/opencode.json` |
+
+The rule is the same at every level: **a seed is copied once, then it is the folder's own copy.** Edits to a seed do not reach existing folders. Edits to a folder's copy do not reach the seed.
 
 ```sh
-ocx profile show
-ocx profile set open
-ocx profile set isolated
-ocx profile list
+ocy seed show          # this folder's seed
+ocy seed list          # available seeds
+ocy seed set <name>    # choose a seed; apply it with ocy config reset
+ocy seed path          # the seed directory for this folder
 ```
 
-Switching is `ocx profile set <name>`; it applies to the folder from then on.
+### ocy.toml
 
-## Profiles
+```toml
+network = "isolated"     # "open" or "isolated"
+dns = ""                 # optional, one IP address for the proxy; empty uses the host resolver
+allowlist = [
+  '^registry\.npmjs\.org$',   # one regex per host, used when network is "isolated"
+]
+```
 
-- **open:** full network access.
-- **isolated:** no direct internet. The agent can only reach hosts on the
-  allowlist, through a proxy container. Web search and fetch fail unless
-  their hosts are allowlisted.
+- `network` and `allowlist` are required. `dns` is optional.
+- Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops the start. It never falls back to open.
+- `allowlist` is ignored when `network = "open"`.
+- The policy is read from the folder's copy on every start.
 
-The isolated allowlist must include your model provider's API host, or the
-agent can't reply. It also needs `registry.npmjs.org`, because plugins listed
-in the config are installed from npm on first run. The default allowlist has
-only the npm registry, so add your provider's host before using the isolated
-profile.
+Plugins listed in `opencode.jsonc` are installed from npm on first run, so keep `registry.npmjs.org` in the allowlist of isolated seeds that use plugins.
 
-A folder saved with an unknown profile name (for example `locked` from an
-older version) asks again on its next run.
-
-Folders outside `$HOME`, `$HOME` itself, and dot-directories under `$HOME`
-are refused. Override with `-f`.
-
-## Configuration
-
-Each folder gets its own copy of the OpenCode config, seeded once on its first
-run from `~/.config/ocx/opencode.jsonc` (your plugins, MCP servers and other
-settings). If that file doesn't exist, `templates/opencode.jsonc` is used.
-Edit a folder's copy freely; it is never reseeded automatically.
+## Config
 
 ```sh
-ocx config path     # where this folder's copy lives
-ocx config diff     # how it differs from the seed
-ocx config reset    # copy the seed back (asks first)
+ocy config path        # where this folder's opencode.json lives
+ocy config diff        # what reset would change
+ocy config reset       # copy the seed's four files back (shows the diff, asks first)
 ```
 
-Baseline rules that apply to every folder are in `templates/managed.json`.
-They are mounted read-only at `/etc/opencode/opencode.json`, so the folder's
-copy can't remove them. `git push` is denied and `rm`, `git reset --hard` and
-`git clean` ask first. These are guardrails, not a boundary: a creative
-command can get past a pattern.
+In a diff, `-` lines are in this folder's copy and would be lost, and `+` lines come from the seed.
 
-Other host-side files, in `~/.config/ocx/`:
+## Updating shipped seeds
 
-- `opencode.jsonc`: the config seed for new folders, as described above.
-- `profiles/isolated/allowlist`: hostnames the isolated profile may reach, one
-  regex per line, e.g. `^api\.example\.com$`. The proxy is shared by all
-  isolated folders and reads the allowlist only when it starts. It is removed
-  when the last isolated session exits, so changes apply once no isolated
-  session is running. To apply them sooner, restart it with
-  `podman rm -f ocx-proxy`; that drops connections for any isolated session
-  still running.
-- `profiles/isolated/dns`: optional DNS server for the proxy, one IP address,
-  if the host's resolver is not suitable. Seeded with comments only, so the
-  host resolver is used by default. Takes effect once no isolated session is
-  running.
+When the repo changes a shipped seed, host seeds and existing folders are not updated. Compare by hand when you want to take a change:
 
-Seeds are copied only when the target is missing. Edit `~/.config/ocx/` on
-your host to change defaults for new folders; `templates/` in the repo is the
-fallback.
+```sh
+diff -r <ocy-dir>/templates/seeds ~/.config/ocy/seeds
+```
+
+Merge what you want into your host seed, then run `ocy config reset` in folders that should get it.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests
+OCY_PODMAN_SMOKE=1 python3 -m unittest discover -s tests   # also runs one check against real Podman
+```
+
+The tests replace Podman with a fake that records its arguments, so they check what `ocy` asks Podman to do, not what Podman does with it.
 
 ## Security model
 
-- The container runs read-only with all capabilities dropped and no privilege
-  escalation.
-- Only the folder and a per-folder state folder are writable, plus `/tmp`.
-- The agent can write anything in the folder, including `.git/config`
-  and `.git/hooks`. Review git config and hooks before running git on the host.
-- **Network is the only hard boundary, and only in isolated.** The isolated
-  profile has no route to the internet except through the proxy. The proxy
-  only forwards `CONNECT` to port 443 for allowlisted hosts. The open profile
-  has full network access, so anything in the folder can leave the machine.
-- All isolated folders share the `ocx-isolated` network, so one folder's
-  containers can reach another's.
-- The `git push` deny and the `rm` / `git reset --hard` / `git clean` ask
-  rules are guardrails, not a boundary. They are read from the baseline file,
-  which the agent cannot remove, but a creative command can get past a
-  pattern.
-- Anything in the folder is visible to the agent, including secrets
-  such as a token in a remote URL in `.git/config` or a `.env` file.
+- The container runs read-only with all capabilities dropped and no privilege escalation.
+- Only the folder and a per-folder `home` are writable, plus `/tmp`. `ocy.toml`, `managed.json` and the allowlist live outside `home`, so the agent cannot change them.
+- The agent can write anything in the folder, including `.git/config` and `.git/hooks`. Review git config and hooks before running git on the host.
+- **Network is the only hard boundary, and only in isolated seeds.** Each isolated folder gets its own internal network and its own proxy. The agent can reach nothing but that proxy, and the proxy forwards `CONNECT` to port 443 for allowlisted hosts only. Other folders' containers are not reachable.
+- The open network has full network access, so anything in the folder can leave the machine.
+- `managed.json` denies `git push`, and asks before `rm`, `git reset --hard` and `git clean`. These are guardrails, not a boundary: a creative command can get past a pattern.
+- Anything in the folder is visible to the agent, including secrets such as a token in a remote URL in `.git/config` or a `.env` file.
+- A folder's `opencode.json` can add MCP servers and providers. Within a seed, `managed.json` is the only thing that restricts the agent, and it lives in the seed, not the repo.
 
 ## Notes
 
 - Snapshots need a git repository. Commit or back up before large agent runs.
-- The proxy and `ocx-isolated` network are removed when the last isolated
-  session exits. If ocx is killed with SIGKILL, they stay until the next
-  isolated run finishes; remove sooner with `podman rm -f ocx-proxy`.
+- The proxy only forwards to port 443. Internal services on other ports, and corporate TLS-inspection certificates, are not handled yet.
+- The proxy and network are removed when the session exits. If `ocy` is killed with SIGKILL, the next start or `ocy kill` in that folder removes them.
+- Earlier development builds used `ocx` and profiles (`~/.config/ocx`). They are not read by `ocy`.

@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""ocy - run OpenCode in a container, scoped to the current directory.
+
+  ocy                  OpenCode TUI in $PWD, mounted at /workspace (rw)
+  ocy shell            sh inside this folder's running session
+  ocy kill             remove this folder's container, proxy and network, running or stale
+  ocy seed show|list|set <name>|path
+  ocy config path|diff|reset
+  ocy --dry-run ...    print the container command instead of running it
+  ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
+
+Paths:
+  templates/seeds/<name>/                   shipped seeds, copied to the host once if missing
+  ~/.config/ocy/seeds/<name>/               your seeds: opencode.jsonc, cli.json, ocy.toml, managed.json
+  ~/.local/share/ocy/<name>-<hash>/         this folder's copy: home (mounted at /root), ocy.toml, managed.json
+  ~/.local/share/ocy/<name>-<hash>.seed     the seed chosen for this folder
+
+Colours are used on a terminal; set NO_COLOR to turn them off.
+"""
+
+import argparse
+import difflib
+import hashlib
+import ipaddress
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("ocy needs Python 3.11 or newer (for tomllib).")
+import tomllib
+
+ROOT = Path(__file__).resolve().parent
+IMAGES = ROOT / "images"
+TEMPLATES = ROOT / "templates"
+SHIPPED_SEEDS = TEMPLATES / "seeds"
+
+OPENCODE_VERSION = "2.4.1"
+OPENCODE_DIGEST = "sha256:10e340e3e86d7b23e95cd9960f5a934beae8a87593d7398b5629b6112ed1fc63"
+LOCAL_IMAGE = f"ocy-opencode:{OPENCODE_VERSION}"
+PROXY_IMAGE = "ocy-tinyproxy:1"
+PROXY_PORT = 8888
+
+CONFIG_ROOT = Path.home() / ".config" / "ocy"
+SEED_ROOT = CONFIG_ROOT / "seeds"
+STATE_ROOT = Path.home() / ".local" / "share" / "ocy"
+
+NETWORKS = ("open", "isolated")
+
+# seed file -> its place in a folder's copy, relative to the folder
+SEED_FILES = {
+    "opencode.jsonc": "home/.config/opencode/opencode.json",
+    "cli.json": "home/.config/opencode/cli.json",
+    "ocy.toml": "ocy.toml",
+    "managed.json": "managed.json",
+}
+
+BOLD, GREEN, YELLOW, RED, CYAN = "1", "32", "33", "31", "36"
+
+
+def paint(text, code, stream=sys.stderr):
+    if stream.isatty() and "NO_COLOR" not in os.environ:
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def info(msg):
+    print(f"{paint('INFO:', BOLD)} {msg}", file=sys.stderr)
+
+
+def box(lines, code):
+    limit = shutil.get_terminal_size().columns - 4
+    lines = [part for line in lines for part in (textwrap.wrap(line, limit) or [""])]
+    width = max(len(line) for line in lines)
+    print(paint("╭" + "─" * (width + 2) + "╮", code), file=sys.stderr)
+    for line in lines:
+        print(paint(f"│ {line.ljust(width)} │", code), file=sys.stderr)
+    print(paint("╰" + "─" * (width + 2) + "╯", code), file=sys.stderr)
+
+
+def warn(msg):
+    print(paint(f"WARNING: {msg}", YELLOW), file=sys.stderr)
+
+
+def error(msg):
+    print(paint(f"ERROR: {msg}", RED), file=sys.stderr)
+
+
+def die(msg):
+    error(msg)
+    sys.exit(1)
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(prog="ocy", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
+    p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("shell", help="open sh inside this folder's running session")
+    sub.add_parser("kill", help="remove this folder's container, proxy and network, running or stale")
+    seed = sub.add_parser("seed", help="show, list, set or locate this folder's seed")
+    seed_sub = seed.add_subparsers(dest="action")
+    seed_sub.add_parser("show", help="print this folder's seed (default)")
+    seed_sub.add_parser("list", help="list the seeds")
+    seed_sub.add_parser("path", help="print the seed directory for this folder")
+    seed_sub.add_parser("set", help="choose the seed for this folder").add_argument("name")
+    cfg = sub.add_parser("config", help="this folder's OpenCode config copy")
+    cfg_sub = cfg.add_subparsers(dest="action", required=True)
+    cfg_sub.add_parser("path", help="print where this folder's opencode.json lives")
+    cfg_sub.add_parser("diff", help="show what reset would change")
+    cfg_sub.add_parser("reset", help="copy the seed back over this folder's files (asks first)")
+    return p.parse_args(argv)
+
+
+def require_podman():
+    if not shutil.which("podman"):
+        die("Podman not found. Install Podman (rootless) first.")
+
+
+def check_mount(cwd, force):
+    home = Path.home().resolve()
+    if not cwd.is_relative_to(home) or cwd == home:
+        reason = f"{cwd} is not a subfolder of {home}"
+    elif cwd.relative_to(home).parts[0].startswith("."):
+        reason = f"{cwd} is inside a dot-directory under {home}"
+    else:
+        return
+    if not force:
+        die(f"Refusing to mount: {reason}. Change into a folder under {home}, or pass -f to force.")
+    warn(f"Forcing mount of {cwd} ({reason}).")
+
+
+def project_slug(cwd):
+    name = re.sub(r"[^a-zA-Z0-9_.-]", "-", cwd.name).strip("-._").lower() or "root"
+    return f"{name}-{hashlib.sha256(str(cwd).encode()).hexdigest()[:8]}"
+
+
+def folder_dir(slug):
+    return STATE_ROOT / slug
+
+
+def project_config(slug):
+    return folder_dir(slug) / "home" / ".config" / "opencode" / "opencode.json"
+
+
+def seed_file(slug):
+    return STATE_ROOT / f"{slug}.seed"
+
+
+def isolation_name(slug):
+    return f"ocy-{slug}"
+
+
+def proxy_name(slug):
+    return f"ocy-{slug}-proxy"
+
+
+def read_seed(slug):
+    f = seed_file(slug)
+    return f.read_text().strip() if f.exists() else None
+
+
+def save_seed(slug, name):
+    STATE_ROOT.mkdir(parents=True, exist_ok=True)
+    seed_file(slug).write_text(name + "\n")
+
+
+def saved_seed(slug):
+    name = read_seed(slug)
+    if not name:
+        die("No seed set for this folder. Run 'ocy seed set <name>'.")
+    return name
+
+
+def ensure_shipped_seeds():
+    SEED_ROOT.mkdir(parents=True, exist_ok=True)
+    for shipped in sorted(SHIPPED_SEEDS.iterdir()):
+        target = SEED_ROOT / shipped.name
+        if not target.exists():
+            shutil.copytree(shipped, target)
+            info(f"Created seed {target} from the repo.")
+
+
+def seed_names():
+    host = [p.name for p in SEED_ROOT.iterdir() if p.is_dir()] if SEED_ROOT.exists() else []
+    return sorted(set(host) | {p.name for p in SHIPPED_SEEDS.iterdir() if p.is_dir()})
+
+
+def check_seed(name):
+    if name not in seed_names():
+        die(f"Unknown seed {name}. Choose one of: {', '.join(seed_names())}.")
+    seed = SEED_ROOT / name
+    if not seed.is_dir():
+        seed = SHIPPED_SEEDS / name
+    missing = [f for f in SEED_FILES if not (seed / f).is_file()]
+    if missing:
+        die(f"Seed {name} is missing {', '.join(missing)}. Add them to {seed}.")
+    return seed
+
+
+def valid_ip(text):
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+def read_policy(path):
+    try:
+        policy = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        die(f"Could not read {path}: {e}")
+    if policy.get("network") not in NETWORKS:
+        die(f"{path}: network must be one of {', '.join(NETWORKS)}.")
+    allowlist = policy.get("allowlist")
+    if not isinstance(allowlist, list) or not all(isinstance(h, str) and h for h in allowlist):
+        die(f"{path}: allowlist must be a list of non-empty regex strings.")
+    dns = policy.get("dns", "")
+    if not isinstance(dns, str) or (dns and not valid_ip(dns)):
+        die(f"{path}: dns must be an IP address or an empty string.")
+    return policy
+
+
+def resolve_seed(slug, args):
+    saved = read_seed(slug)
+    if saved in seed_names():
+        return saved
+    if args.dry_run or not sys.stdin.isatty():
+        die("No seed set for this folder. Run 'ocy seed set <name>'.")
+    names = seed_names()
+    box(["No seed set for this folder. Choose one:", ""] + names, CYAN)
+    choice = ""
+    while choice not in names:
+        choice = input("Seed: ").strip()
+    save_seed(slug, choice)
+    info(f"Saved seed {choice} for this folder.")
+    return choice
+
+
+def announce_seed(name, network):
+    box([f"Seed: {name} - network: {network}."], CYAN if network == "isolated" else GREEN)
+
+
+def seed_command(args, cwd):
+    slug = project_slug(cwd)
+    if args.action == "list":
+        print("\n".join(seed_names()))
+    elif args.action == "set":
+        ensure_shipped_seeds()
+        check_seed(args.name)
+        save_seed(slug, args.name)
+        info(f"Saved seed {args.name} for this folder. Run 'ocy config reset' to apply it to existing files.")
+    elif args.action == "path":
+        print(check_seed(saved_seed(slug)))
+    else:
+        print(read_seed(slug) or "No seed set for this folder.")
+
+
+def seed_into_folder(slug, seed, overwrite=False):
+    folder = folder_dir(slug)
+    for name, rel in SEED_FILES.items():
+        target = folder / rel
+        if overwrite or not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(seed / name, target)
+    return folder
+
+
+def copy_changes(slug, seed):
+    changes = []
+    for name, rel in SEED_FILES.items():
+        target = folder_dir(slug) / rel
+        current = target.read_text().splitlines() if target.exists() else []
+        wanted = (seed / name).read_text().splitlines()
+        if current != wanted:
+            changes.append(list(difflib.unified_diff(current, wanted, fromfile=str(target), tofile=str(seed / name), lineterm="")))
+    return changes
+
+
+def print_diff(lines):
+    for line in lines:
+        if line.startswith("+") and not line.startswith("+++"):
+            code = GREEN
+        elif line.startswith("-") and not line.startswith("---"):
+            code = RED
+        elif line.startswith("@@"):
+            code = CYAN
+        else:
+            code = None
+        print(paint(line, code, sys.stdout) if code else line)
+
+
+def config_command(args, cwd):
+    slug = project_slug(cwd)
+    if args.action == "path":
+        print(project_config(slug))
+        return
+    seed = check_seed(saved_seed(slug))
+    changes = copy_changes(slug, seed)
+    if not changes:
+        info("Config matches the seed.")
+        return
+    for lines in changes:
+        print_diff(lines)
+    if args.action == "diff":
+        return
+    answer = input(f"Reset this folder's config to seed {seed.name}? [y/N] ").strip().lower()
+    if answer != "y":
+        info("Cancelled.")
+        return
+    seed_into_folder(slug, seed, overwrite=True)
+    info("Config reset to the seed.")
+
+
+def container_running(name):
+    state = subprocess.run(["podman", "container", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True)
+    return state.stdout.strip() == "true"
+
+
+def tty_flags():
+    return ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
+
+
+def build_if_missing(tag, context, build_args=()):
+    if subprocess.run(["podman", "image", "inspect", tag], capture_output=True).returncode == 0:
+        return
+    info(f"Building {tag} (one-time).")
+    if subprocess.run(["podman", "build", *build_args, "-t", tag, str(context)]).returncode != 0:
+        die(f"Image {tag} build failed.")
+
+
+def ensure_image():
+    build_if_missing(LOCAL_IMAGE, IMAGES / "opencode", [
+        "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}",
+        "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}",
+    ])
+
+
+def remove_isolation(slug):
+    subprocess.run(["podman", "rm", "-f", proxy_name(slug)], capture_output=True)
+    subprocess.run(["podman", "network", "rm", isolation_name(slug)], capture_output=True)
+
+
+def start_isolation(slug, policy):
+    net, proxy = isolation_name(slug), proxy_name(slug)
+    remove_isolation(slug)
+    allowlist = folder_dir(slug) / "allowlist"
+    allowlist.write_text("\n".join(policy["allowlist"]) + "\n")
+    if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", net]).returncode != 0:
+        die(f"Could not create internal network {net}.")
+    build_if_missing(PROXY_IMAGE, IMAGES / "proxy")
+    dns = ["--dns", policy["dns"]] if policy["dns"] else []
+    run_proxy = subprocess.run([
+        "podman", "run", "-d", "--name", proxy, "--network", "podman", *dns,
+        "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
+        "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
+        PROXY_IMAGE,
+    ])
+    if run_proxy.returncode != 0 or not container_running(proxy):
+        remove_isolation(slug)
+        die("Could not start proxy container. Check the allowlist and dns in ocy.toml.")
+    if subprocess.run(["podman", "network", "connect", net, proxy]).returncode != 0:
+        remove_isolation(slug)
+        die(f"Could not connect {proxy} to {net}.")
+    address = '{{(index .NetworkSettings.Networks "' + net + '").IPAddress}}'
+    ip = subprocess.run(["podman", "container", "inspect", "-f", address, proxy], capture_output=True, text=True).stdout.strip()
+    if not ip:
+        remove_isolation(slug)
+        die(f"Could not find the address of {proxy}.")
+    return ip
+
+
+def network_args(slug, isolated, proxy_ip):
+    if not isolated:
+        return []
+    url = f"http://{proxy_ip}:{PROXY_PORT}"
+    return [
+        "--network", isolation_name(slug),
+        "-e", f"HTTPS_PROXY={url}", "-e", f"https_proxy={url}",
+        "-e", f"HTTP_PROXY={url}", "-e", f"http_proxy={url}",
+        "-e", "NO_PROXY=localhost,127.0.0.1,::1", "-e", "no_proxy=localhost,127.0.0.1,::1",
+    ]
+
+
+def agent_command(cwd, slug, name, seed_name, net):
+    return [
+        "podman", "run", "--rm", "--init", "--name", name, *tty_flags(),
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+        "-v", f"{cwd}:/workspace:z",
+        "-w", "/workspace",
+        "-e", f"OCY_SEED={seed_name}",
+        *net,
+        "-v", f"{project_home(slug)}:/root:z",
+        "-v", f"{folder_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
+        "--entrypoint", "/usr/local/bin/opencode",
+        LOCAL_IMAGE,
+    ]
+
+
+def project_home(slug):
+    return folder_dir(slug) / "home"
+
+
+def run(cmd):
+    # Ctrl-C reaches podman directly; ocy must survive it to tear down
+    old = signal.signal(signal.SIGINT, lambda *_: None)
+    try:
+        return subprocess.run(cmd).returncode
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
+def kill_command(name, slug):
+    if subprocess.run(["podman", "container", "exists", name]).returncode == 0:
+        if subprocess.run(["podman", "rm", "-f", name]).returncode != 0:
+            die(f"Could not remove {name}.")
+        info(f"Removed {name}.")
+    else:
+        info("No container for this folder.")
+    remove_isolation(slug)
+
+
+def shell_container(name, slug):
+    if not container_running(name):
+        die("No session running in this folder. Start one with 'ocy'.")
+    os.execvp("podman", ["podman", "exec", *tty_flags(), "-e", f"PS1=(ocy:{read_seed(slug)}) \\w # ", name, "sh"])
+
+
+def main():
+    args = parse(sys.argv[1:])
+    cwd = Path.cwd().resolve()
+
+    if args.command == "seed":
+        seed_command(args, cwd)
+        return
+    if args.command == "config":
+        config_command(args, cwd)
+        return
+
+    require_podman()
+    slug = project_slug(cwd)
+    name = f"ocy-{slug}"
+    if args.command == "kill":
+        kill_command(name, slug)
+        return
+    if args.command == "shell":
+        shell_container(name, slug)
+        return
+
+    check_mount(cwd, args.force)
+    if not args.dry_run and subprocess.run(["podman", "container", "exists", name]).returncode == 0:
+        die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocy kill' to remove it.")
+    if not args.dry_run:
+        ensure_shipped_seeds()
+    seed = check_seed(resolve_seed(slug, args))
+    if args.dry_run:
+        policy = read_policy(seed / "ocy.toml")
+    else:
+        seed_into_folder(slug, seed)
+        policy = read_policy(folder_dir(slug) / "ocy.toml")
+        ensure_image()
+    isolated = policy["network"] == "isolated"
+    announce_seed(seed.name, policy["network"])
+
+    if args.dry_run:
+        print(shlex.join(agent_command(cwd, slug, name, seed.name, network_args(slug, isolated, "PROXY_IP"))))
+        return
+    if not isolated:
+        sys.exit(run(agent_command(cwd, slug, name, seed.name, [])))
+    try:
+        proxy_ip = start_isolation(slug, policy)
+        rc = run(agent_command(cwd, slug, name, seed.name, network_args(slug, True, proxy_ip)))
+    finally:
+        remove_isolation(slug)
+    sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()

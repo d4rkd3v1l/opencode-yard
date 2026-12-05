@@ -1,0 +1,8 @@
+# Isolated network: only hosts matching allowlist (regex, one per line) are reachable through the proxy.
+network = "isolated"
+# Optional DNS server for the proxy, one IP address. Empty uses the host resolver.
+dns = ""
+allowlist = [
+  '^registry\.npmjs\.org$',   # plugins listed in opencode.jsonc
+  # Add your company provider host here, e.g. '^llm\.example\.internal$'
+]

@@ -1,2 +1,0 @@
-# DNS server for the proxy: one IP address. Leave every line commented out to use the host resolver.
-# Example: 1.1.1.1

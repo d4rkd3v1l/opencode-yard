@@ -1,0 +1,546 @@
+"""Tests for ocy. Run with: python3 -m unittest discover -s tests
+
+Podman is replaced by a fake script on PATH that records its arguments,
+so these tests check what ocy asks Podman to do, not Podman itself.
+The PodmanSmoke test uses real Podman and only runs with OCY_PODMAN_SMOKE=1.
+"""
+
+import argparse
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+HOME = tempfile.mkdtemp(prefix="ocy-test-")
+os.environ["HOME"] = HOME
+
+loader = importlib.machinery.SourceFileLoader("ocy", str(ROOT / "ocy"))
+spec = importlib.util.spec_from_loader("ocy", loader)
+ocy = importlib.util.module_from_spec(spec)
+loader.exec_module(ocy)
+
+FAKE_PODMAN = """#!/bin/sh
+echo "$*" >> "$FAKE_PODMAN_LOG"
+case "$1 $2" in
+  "container inspect")
+    case "$*" in
+      *IPAddress*) [ -z "$FAKE_NO_IP" ] && echo 10.89.0.5 ;;
+      *) if [ -n "$FAKE_RUNNING" ] || [ -e "$FAKE_PODMAN_LOG.proxy" ]; then echo true; else echo false; fi ;;
+    esac ;;
+  "container exists") [ -n "$FAKE_EXISTS" ] ;;
+  "network create") [ -z "$FAKE_NET_FAIL" ] ;;
+  "network connect") [ -z "$FAKE_CONNECT_FAIL" ] ;;
+  "run -d") if [ -z "$FAKE_PROXY_EXITS" ]; then touch "$FAKE_PODMAN_LOG.proxy"; fi ;;
+  "rm -f") rm -f "$FAKE_PODMAN_LOG.proxy" ;;
+esac
+"""
+
+WORK_POLICY = """network = "isolated"
+dns = ""
+allowlist = ['^registry\\.npmjs\\.org$']
+"""
+
+
+def quiet(fn, *args):
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        return fn(*args)
+
+
+def mounts(stdout):
+    args = shlex.split(stdout)
+    return [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+
+
+class Logic(unittest.TestCase):
+    def tearDown(self):
+        shutil.rmtree(ocy.CONFIG_ROOT, ignore_errors=True)
+        shutil.rmtree(ocy.STATE_ROOT, ignore_errors=True)
+
+    def test_slug_is_stable_and_per_folder(self):
+        a = ocy.project_slug(Path("/home/x/app"))
+        self.assertEqual(a, ocy.project_slug(Path("/home/x/app")))
+        self.assertNotEqual(a, ocy.project_slug(Path("/home/y/app")))
+        self.assertTrue(a.startswith("app-"))
+
+    def test_check_mount_refuses_home_and_dot_folders(self):
+        home = Path(HOME).resolve()
+        with self.assertRaises(SystemExit):
+            quiet(ocy.check_mount, home, False)
+        with self.assertRaises(SystemExit):
+            quiet(ocy.check_mount, home / ".hidden" / "app", False)
+        with self.assertRaises(SystemExit):
+            quiet(ocy.check_mount, Path("/opt/app"), False)
+
+    def test_check_mount_allows_project_and_force(self):
+        home = Path(HOME).resolve()
+        quiet(ocy.check_mount, home / "code" / "app", False)
+        quiet(ocy.check_mount, Path("/opt/app"), True)
+
+    def test_box_wraps_to_terminal_width(self):
+        os.environ.update(COLUMNS="40", NO_COLOR="1")
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                ocy.box(["word " * 20], ocy.RED)
+        finally:
+            os.environ.pop("COLUMNS")
+            os.environ.pop("NO_COLOR")
+        lines = buf.getvalue().splitlines()
+        self.assertGreater(len(lines), 3)
+        self.assertTrue(all(len(line) <= 40 for line in lines), lines)
+
+    def test_shipped_seeds_are_copied_to_host_once(self):
+        ocy.ensure_shipped_seeds()
+        host = ocy.SEED_ROOT / "work" / "ocy.toml"
+        host.write_text(WORK_POLICY)
+        ocy.ensure_shipped_seeds()
+        self.assertEqual(host.read_text(), WORK_POLICY)
+
+    def test_seed_is_usable_without_a_host_copy(self):
+        self.assertEqual(ocy.check_seed("work"), ocy.SHIPPED_SEEDS / "work")
+        self.assertFalse((ocy.SEED_ROOT / "work").exists())
+
+    def test_incomplete_seed_is_refused(self):
+        ocy.ensure_shipped_seeds()
+        (ocy.SEED_ROOT / "home" / "managed.json").unlink()
+        with self.assertRaises(SystemExit):
+            quiet(ocy.check_seed, "home")
+
+    def test_saved_unknown_seed_is_not_used(self):
+        slug = ocy.project_slug(Path("/home/x/old"))
+        ocy.save_seed(slug, "locked")
+        args = argparse.Namespace(dry_run=True)
+        with self.assertRaises(SystemExit):
+            quiet(ocy.resolve_seed, slug, args)
+
+    def test_saved_known_seed_is_used(self):
+        slug = ocy.project_slug(Path("/home/x/new"))
+        ocy.save_seed(slug, "home")
+        args = argparse.Namespace(dry_run=True)
+        self.assertEqual(quiet(ocy.resolve_seed, slug, args), "home")
+
+    def test_interactive_start_asks_until_a_valid_seed_is_chosen(self):
+        slug = ocy.project_slug(Path("/home/x/ask"))
+        stdin = mock.Mock()
+        stdin.isatty.return_value = True
+        args = argparse.Namespace(dry_run=False)
+        with mock.patch("sys.stdin", stdin), mock.patch("builtins.input", side_effect=["bogus", "work"]):
+            chosen = quiet(ocy.resolve_seed, slug, args)
+        self.assertEqual(chosen, "work")
+        self.assertEqual(ocy.read_seed(slug), "work")
+
+    def test_policy_is_read_and_validated(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text(WORK_POLICY)
+        policy = quiet(ocy.read_policy, path)
+        self.assertEqual(policy["network"], "isolated")
+        self.assertEqual(policy["allowlist"], ["^registry\\.npmjs\\.org$"])
+
+    def test_invalid_policy_fails_closed(self):
+        path = Path(HOME) / "ocy.toml"
+        bad = [
+            'network = "isolatd"\nallowlist = []\n',
+            'network = "open"\n',
+            'network = "open"\nallowlist = []\ndns = "not-an-ip"\n',
+            'network = "open"\nallowlist = [1]\n',
+            'network = "open"\nallowlist = [\n',
+        ]
+        for text in bad:
+            path.write_text(text)
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                quiet(ocy.read_policy, path)
+
+    def test_policy_and_guardrails_live_outside_home(self):
+        self.assertFalse(ocy.SEED_FILES["ocy.toml"].startswith("home"))
+        self.assertFalse(ocy.SEED_FILES["managed.json"].startswith("home"))
+
+    def test_seed_is_copied_into_folder_once(self):
+        ocy.ensure_shipped_seeds()
+        seed = ocy.SEED_ROOT / "home"
+        slug = ocy.project_slug(Path("/home/x/copy"))
+        ocy.seed_into_folder(slug, seed)
+        target = ocy.project_config(slug)
+        target.write_text("edited")
+        ocy.seed_into_folder(slug, seed)
+        self.assertEqual(target.read_text(), "edited")
+        ocy.seed_into_folder(slug, seed, overwrite=True)
+        self.assertEqual(target.read_text(), (seed / "opencode.jsonc").read_text())
+
+    def test_config_reset_shows_diff_and_keeps_edits_unless_confirmed(self):
+        cwd = Path("/home/x/cfg")
+        slug = ocy.project_slug(cwd)
+        ocy.save_seed(slug, "home")
+        ocy.seed_into_folder(slug, ocy.SHIPPED_SEEDS / "home")
+        copy = ocy.project_config(slug)
+        copy.write_text("edited")
+        self.assertTrue(ocy.copy_changes(slug, ocy.SHIPPED_SEEDS / "home"))
+        args = argparse.Namespace(action="reset")
+        with mock.patch("builtins.input", return_value="n"):
+            quiet(ocy.config_command, args, cwd)
+        self.assertEqual(copy.read_text(), "edited")
+        with mock.patch("builtins.input", return_value="y"):
+            quiet(ocy.config_command, args, cwd)
+        self.assertEqual(copy.read_text(), (ocy.SHIPPED_SEEDS / "home" / "opencode.jsonc").read_text())
+        self.assertEqual(ocy.copy_changes(slug, ocy.SHIPPED_SEEDS / "home"), [])
+
+
+class Shipped(unittest.TestCase):
+    def test_home_is_open_and_work_is_isolated(self):
+        self.assertEqual(ocy.read_policy(ocy.SHIPPED_SEEDS / "home" / "ocy.toml")["network"], "open")
+        self.assertEqual(ocy.read_policy(ocy.SHIPPED_SEEDS / "work" / "ocy.toml")["network"], "isolated")
+
+    def test_shipped_seeds_are_complete_and_parse(self):
+        for name in ("home", "work"):
+            seed = ocy.SHIPPED_SEEDS / name
+            for f in ocy.SEED_FILES:
+                self.assertTrue((seed / f).is_file(), f"{name}/{f}")
+            for f in ("opencode.jsonc", "cli.json", "managed.json"):
+                json.loads((seed / f).read_text())
+
+    def test_guardrails_are_the_same_in_every_seed(self):
+        self.assertEqual(
+            (ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text(),
+            (ocy.SHIPPED_SEEDS / "work" / "managed.json").read_text(),
+        )
+
+    def test_managed_seed_denies_git_push(self):
+        managed = json.loads((ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text())
+        self.assertIn({"action": "tool.use", "resource": "shell:git push *", "effect": "deny"}, managed["policies"])
+
+    def test_proxy_only_forwards_https_to_allowlist(self):
+        conf = (ocy.IMAGES / "proxy" / "tinyproxy.conf").read_text().splitlines()
+        for line in ("FilterDefaultDeny Yes", "ConnectPort 443", 'Filter "/etc/tinyproxy/allowlist"'):
+            self.assertIn(line, conf)
+
+
+class Podman(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="ocy-test-"))
+        self.project = self.home / "app"
+        self.project.mkdir()
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.log = self.home / "podman.log"
+        fake = self.bin / "podman"
+        fake.write_text(FAKE_PODMAN)
+        fake.chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_ocy(self, *args, extra_env=None, stdin="", cwd=None):
+        env = dict(os.environ, HOME=str(self.home), FAKE_PODMAN_LOG=str(self.log))
+        env["PATH"] = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        env.update(extra_env or {})
+        return subprocess.run(
+            [sys.executable, str(ROOT / "ocy"), *args],
+            cwd=cwd or self.project, env=env, capture_output=True, text=True, input=stdin,
+        )
+
+    def run_seed(self, seed, *args, extra_env=None):
+        self.run_ocy("seed", "set", seed)
+        return self.run_ocy(*args, extra_env=extra_env)
+
+    def podman_lines(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def proxy_run(self):
+        return [line for line in self.podman_lines() if line.startswith("run -d --name ocy-")][-1]
+
+    def slug(self, project=None):
+        return ocy.project_slug((project or self.project).resolve())
+
+    def folder(self):
+        return self.home / ".local" / "share" / "ocy" / self.slug()
+
+    def set_policy(self, text):
+        (self.folder() / "ocy.toml").write_text(text)
+
+    def test_open_command_has_no_proxy(self):
+        r = self.run_seed("home", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("OCY_SEED=home", r.stdout)
+        self.assertNotIn("ocy-" + self.slug() + "-proxy", r.stdout)
+        self.assertNotIn("HTTPS_PROXY", r.stdout)
+
+    def test_isolated_command_uses_network_and_managed_rules(self):
+        r = self.run_seed("work", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"--network ocy-{self.slug()}", r.stdout)
+        self.assertIn("HTTPS_PROXY=http://PROXY_IP:8888", r.stdout)
+        self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
+
+    def test_agent_mounts_only_workspace_home_and_managed(self):
+        r = self.run_seed("home", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(mounts(r.stdout), [
+            f"{self.project.resolve()}:/workspace:z",
+            f"{self.folder()}/home:/root:z",
+            f"{self.folder()}/managed.json:/etc/opencode/opencode.json:ro,z",
+        ])
+
+    def test_dry_run_writes_nothing_to_host(self):
+        r = self.run_ocy("--dry-run")
+        self.assertNotEqual(r.returncode, 0)
+        state = self.home / ".local" / "share" / "ocy"
+        state.mkdir(parents=True)
+        (state / f"{self.slug()}.seed").write_text("home\n")
+        r = self.run_ocy("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.home / ".config").exists())
+        self.assertFalse(self.folder().exists())
+
+    def test_command_is_named_for_folder(self):
+        r = self.run_seed("home", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"--name ocy-{self.slug()}", r.stdout)
+
+    def test_start_refuses_when_folder_container_exists(self):
+        r = self.run_seed("home", extra_env={"FAKE_EXISTS": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ocy kill", r.stderr)
+        self.assertFalse(any(line.startswith("run --rm") for line in self.podman_lines()))
+
+    def test_container_check_runs_before_seed_lookup(self):
+        r = self.run_ocy(extra_env={"FAKE_EXISTS": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already exists", r.stderr)
+        self.assertNotIn("No seed set", r.stderr)
+
+    def test_kill_removes_folder_container_and_isolation(self):
+        r = self.run_ocy("kill", extra_env={"FAKE_EXISTS": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.podman_lines()
+        self.assertIn(f"rm -f ocy-{self.slug()}", lines)
+        self.assertIn(f"network rm ocy-{self.slug()}", lines)
+
+    def test_kill_without_container_only_clears_isolation(self):
+        r = self.run_ocy("kill")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(f"rm -f ocy-{self.slug()}", self.podman_lines())
+        self.assertIn(f"rm -f ocy-{self.slug()}-proxy", self.podman_lines())
+
+    def test_shell_attaches_to_running_session(self):
+        self.run_seed("home")
+        r = self.run_ocy("shell", extra_env={"FAKE_RUNNING": "true"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.podman_lines()[-1].split()[:2], ["exec", "-i"])
+        self.assertIn(f"ocy-{self.slug()} sh", self.podman_lines()[-1])
+
+    def test_shell_fails_without_running_session(self):
+        r = self.run_ocy("shell")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("No session running", r.stderr)
+
+    def test_first_start_copies_seed_into_folder(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.folder() / "home/.config/opencode/opencode.json").exists())
+        self.assertTrue((self.folder() / "home/.config/opencode/cli.json").exists())
+        self.assertTrue((self.folder() / "managed.json").exists())
+        self.assertIn("registry", (self.folder() / "allowlist").read_text())
+
+    def test_first_start_creates_host_seeds_from_repo(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.home / ".config" / "ocy" / "seeds" / "work" / "ocy.toml").exists())
+
+    def test_existing_folder_copy_is_kept_on_start(self):
+        self.run_seed("home")
+        copy = self.folder() / "home/.config/opencode/opencode.json"
+        copy.write_text("edited")
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(copy.read_text(), "edited")
+
+    def test_missing_folder_file_is_reseeded(self):
+        self.run_seed("work")
+        (self.folder() / "ocy.toml").unlink()
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.folder() / "ocy.toml").exists())
+
+    def test_folder_policy_is_used_not_the_seed(self):
+        self.run_seed("work")
+        self.set_policy('network = "open"\nallowlist = []\n')
+        self.log.unlink()
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(line.startswith("run -d") for line in self.podman_lines()))
+
+    def test_invalid_folder_policy_refuses_to_start(self):
+        self.run_seed("work")
+        self.set_policy('network = "isolatd"\nallowlist = []\n')
+        self.log.unlink()
+        r = self.run_ocy()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(any(line.startswith("run --rm") for line in self.podman_lines()))
+
+    def test_bad_policy_stops_before_image_build(self):
+        self.run_seed("work")
+        self.set_policy('network = "isolatd"\nallowlist = []\n')
+        self.log.unlink()
+        self.run_ocy()
+        self.assertFalse(any(line.startswith("image ") for line in self.podman_lines()))
+
+    def test_dns_from_policy_is_used(self):
+        self.run_seed("work")
+        self.set_policy('network = "isolated"\ndns = "1.1.1.1"\nallowlist = []\n')
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--dns 1.1.1.1 --read-only", self.proxy_run())
+
+    def test_empty_dns_adds_no_dns_flag(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--dns", self.proxy_run())
+
+    def test_proxy_is_hardened(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--read-only --cap-drop=ALL --security-opt=no-new-privileges", self.proxy_run())
+
+    def test_proxy_gets_its_own_internal_network(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"network create --internal --disable-dns ocy-{self.slug()}", self.podman_lines())
+        self.assertIn(f"network connect ocy-{self.slug()} ocy-{self.slug()}-proxy", self.podman_lines())
+        self.assertNotIn("--subnet", " ".join(self.podman_lines()))
+
+    def test_two_folders_get_separate_isolation(self):
+        other = self.home / "other"
+        other.mkdir()
+        self.assertEqual(self.run_seed("work").returncode, 0)
+        self.run_ocy("seed", "set", "work", cwd=other)
+        r = self.run_ocy(cwd=other)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.podman_lines()
+        self.assertIn(f"network create --internal --disable-dns ocy-{self.slug()}", lines)
+        self.assertIn(f"network create --internal --disable-dns ocy-{self.slug(other)}", lines)
+
+    def test_agent_uses_proxy_address_found_at_start(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        agent = [line for line in self.podman_lines() if line.startswith("run --rm")][0]
+        self.assertIn("HTTPS_PROXY=http://10.89.0.5:8888", agent)
+
+    def test_missing_proxy_address_tears_down(self):
+        r = self.run_seed("work", extra_env={"FAKE_NO_IP": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Could not find the address", r.stderr)
+        self.assertEqual(self.podman_lines()[-2:], [f"rm -f ocy-{self.slug()}-proxy", f"network rm ocy-{self.slug()}"])
+        self.assertFalse(any(line.startswith("run --rm") for line in self.podman_lines()))
+
+    def test_network_create_failure_starts_no_proxy(self):
+        r = self.run_seed("work", extra_env={"FAKE_NET_FAIL": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Could not create internal network", r.stderr)
+        self.assertFalse(any(line.startswith("run -d") for line in self.podman_lines()))
+
+    def test_stale_isolation_is_removed_before_it_is_created(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.podman_lines()
+        create = lines.index(f"network create --internal --disable-dns ocy-{self.slug()}")
+        self.assertIn(f"rm -f ocy-{self.slug()}-proxy", lines[:create])
+
+    def test_proxy_that_exits_at_start_is_an_error(self):
+        r = self.run_seed("work", extra_env={"FAKE_PROXY_EXITS": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Could not start proxy", r.stderr)
+        self.assertFalse(any(line.startswith("network connect") for line in self.podman_lines()))
+
+    def test_failed_connect_removes_half_started_proxy(self):
+        r = self.run_seed("work", extra_env={"FAKE_CONNECT_FAIL": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        lines = self.podman_lines()
+        connect = next(i for i, line in enumerate(lines) if line.startswith("network connect"))
+        removals = [i for i, line in enumerate(lines) if line == f"rm -f ocy-{self.slug()}-proxy"]
+        self.assertTrue(any(i > connect for i in removals), lines)
+
+    def test_isolation_is_torn_down_after_session(self):
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            self.podman_lines()[-2:],
+            [f"rm -f ocy-{self.slug()}-proxy", f"network rm ocy-{self.slug()}"],
+        )
+
+    def test_open_seed_starts_no_proxy(self):
+        r = self.run_seed("home")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(line.startswith("network create") for line in self.podman_lines()))
+
+    def test_seed_show_and_path(self):
+        r = self.run_ocy("seed")
+        self.assertIn("No seed set", r.stdout)
+        self.run_ocy("seed", "set", "home")
+        self.assertEqual(self.run_ocy("seed").stdout.strip(), "home")
+        self.assertEqual(self.run_ocy("seed", "path").stdout.strip(), str(self.home / ".config/ocy/seeds/home"))
+
+    def test_seed_list_shows_shipped_seeds(self):
+        r = self.run_ocy("seed", "list")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["home", "work"])
+
+    def test_seed_set_rejects_unknown_seed(self):
+        r = self.run_ocy("seed", "set", "nope")
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_config_path_prints_folder_opencode_json(self):
+        r = self.run_ocy("config", "path")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), str(self.folder() / "home/.config/opencode/opencode.json"))
+
+    def test_config_diff_reports_matches_and_changes_without_writing(self):
+        self.run_seed("home")
+        r = self.run_ocy("config", "diff")
+        self.assertIn("Config matches the seed.", r.stderr)
+        copy = self.folder() / "home/.config/opencode/opencode.json"
+        copy.write_text("edited\n")
+        r = self.run_ocy("config", "diff")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("-edited", r.stdout)
+        self.assertEqual(copy.read_text(), "edited\n")
+
+    def test_config_reset_asks_then_applies(self):
+        self.run_seed("home")
+        copy = self.folder() / "home/.config/opencode/opencode.json"
+        copy.write_text("edited\n")
+        self.run_ocy("config", "reset", stdin="n\n")
+        self.assertEqual(copy.read_text(), "edited\n")
+        self.run_ocy("config", "reset", stdin="y\n")
+        self.assertEqual(copy.read_text(), (self.home / ".config/ocy/seeds/home/opencode.jsonc").read_text())
+
+    def test_profile_flag_is_gone(self):
+        r = self.run_ocy("--profile", "open", "--dry-run")
+        self.assertNotEqual(r.returncode, 0)
+
+
+@unittest.skipUnless(os.environ.get("OCY_PODMAN_SMOKE"), "set OCY_PODMAN_SMOKE=1 to run against real podman")
+class PodmanSmoke(unittest.TestCase):
+    def test_proxy_address_is_found_on_real_podman(self):
+        slug = f"smoke-{os.getpid()}"
+        ocy.folder_dir(slug).mkdir(parents=True, exist_ok=True)
+        policy = {"network": "isolated", "dns": "", "allowlist": ["^registry\\.npmjs\\.org$"]}
+        try:
+            ip = quiet(ocy.start_isolation, slug, policy)
+            self.assertRegex(ip, r"^\d+\.\d+\.\d+\.\d+$")
+        finally:
+            ocy.remove_isolation(slug)
+            shutil.rmtree(ocy.folder_dir(slug), ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
