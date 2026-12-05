@@ -120,3 +120,7 @@ The tests replace Podman with a fake that records its arguments, so they check w
 - The proxy and network are removed when the session exits. If `ocy` is killed with SIGKILL, the next start or `ocy kill` in that folder removes them.
 - Folder state lives in `~/.local/share/ocy/<name>-<hash>/`. Delete it to forget a folder; moving or renaming a folder starts fresh state there.
 - Earlier development builds used `ocx` and profiles (`~/.config/ocx`). They are not read by `ocy`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
