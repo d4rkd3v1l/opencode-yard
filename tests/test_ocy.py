@@ -87,19 +87,6 @@ class Logic(unittest.TestCase):
         quiet(ocy.check_mount, home / "code" / "app", False)
         quiet(ocy.check_mount, Path("/opt/app"), True)
 
-    def test_box_wraps_to_terminal_width(self):
-        os.environ.update(COLUMNS="40", NO_COLOR="1")
-        try:
-            buf = io.StringIO()
-            with contextlib.redirect_stderr(buf):
-                ocy.box(["word " * 20], ocy.RED)
-        finally:
-            os.environ.pop("COLUMNS")
-            os.environ.pop("NO_COLOR")
-        lines = buf.getvalue().splitlines()
-        self.assertGreater(len(lines), 3)
-        self.assertTrue(all(len(line) <= 40 for line in lines), lines)
-
     def test_shipped_seeds_are_copied_to_host_once(self):
         ocy.ensure_shipped_seeds()
         host = ocy.SEED_ROOT / "work" / "ocy.toml"
@@ -155,6 +142,8 @@ class Logic(unittest.TestCase):
             'network = "open"\nallowlist = []\ndns = "not-an-ip"\n',
             'network = "open"\nallowlist = [1]\n',
             'network = "open"\nallowlist = [\n',
+            'network = "open"\nallowlist = ["npmjs"]\n',
+            'network = "open"\nallowlist = ["^[a$"]\n',
         ]
         for text in bad:
             path.write_text(text)
@@ -220,7 +209,7 @@ class Shipped(unittest.TestCase):
 
     def test_proxy_only_forwards_https_to_allowlist(self):
         conf = (ocy.IMAGES / "proxy" / "tinyproxy.conf").read_text().splitlines()
-        for line in ("FilterDefaultDeny Yes", "ConnectPort 443", 'Filter "/etc/tinyproxy/allowlist"'):
+        for line in ("FilterDefaultDeny Yes", "FilterExtended Yes", "ConnectPort 443", 'Filter "/etc/tinyproxy/allowlist"'):
             self.assertIn(line, conf)
 
 
@@ -523,9 +512,11 @@ class Podman(unittest.TestCase):
         self.run_ocy("config", "reset", stdin="y\n")
         self.assertEqual(copy.read_text(), (self.home / ".config/ocy/seeds/home/opencode.jsonc").read_text())
 
-    def test_profile_flag_is_gone(self):
-        r = self.run_ocy("--profile", "open", "--dry-run")
+    def test_dry_run_is_rejected_with_a_subcommand(self):
+        r = self.run_ocy("--dry-run", "kill")
         self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--dry-run", r.stderr)
+        self.assertEqual(self.podman_lines(), [])
 
 
 @unittest.skipUnless(os.environ.get("OCY_PODMAN_SMOKE"), "set OCY_PODMAN_SMOKE=1 to run against real podman")
@@ -537,6 +528,30 @@ class PodmanSmoke(unittest.TestCase):
         try:
             ip = quiet(ocy.start_isolation, slug, policy)
             self.assertRegex(ip, r"^\d+\.\d+\.\d+\.\d+$")
+        finally:
+            ocy.remove_isolation(slug)
+            shutil.rmtree(ocy.folder_dir(slug), ignore_errors=True)
+
+    def test_proxy_blocks_unlisted_hosts(self):
+        slug = f"smoke-filter-{os.getpid()}"
+        ocy.folder_dir(slug).mkdir(parents=True, exist_ok=True)
+        policy = {"network": "isolated", "dns": "", "allowlist": [r"^example\.com$"]}
+        try:
+            ip = quiet(ocy.start_isolation, slug, policy)
+
+            def fetch(url):
+                return subprocess.run([
+                    "podman", "run", "--rm", "--network", ocy.isolation_name(slug),
+                    "-e", f"http_proxy=http://{ip}:8888",
+                    "--entrypoint", "wget", ocy.proxy_image(), "-q", "-O-", "-T", "5", url,
+                ], capture_output=True, text=True)
+
+            blocked = fetch("http://blocked.example.org/")
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("403", blocked.stderr + blocked.stdout)
+
+            allowed = fetch("http://example.com/")
+            self.assertNotIn("403", allowed.stderr + allowed.stdout)
         finally:
             ocy.remove_isolation(slug)
             shutil.rmtree(ocy.folder_dir(slug), ignore_errors=True)

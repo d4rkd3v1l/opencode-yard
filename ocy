@@ -6,7 +6,7 @@
   ocy kill             remove this folder's container, proxy and network, running or stale
   ocy seed show|list|set <name>|path
   ocy config path|diff|reset
-  ocy --dry-run ...    print the container command instead of running it
+  ocy --dry-run ...    print the container command instead of running it (plain ocy only)
   ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
 
 Paths:
@@ -29,7 +29,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 if sys.version_info < (3, 11):
@@ -43,8 +42,8 @@ SHIPPED_SEEDS = TEMPLATES / "seeds"
 
 OPENCODE_VERSION = "2.4.1"
 OPENCODE_DIGEST = "sha256:10e340e3e86d7b23e95cd9960f5a934beae8a87593d7398b5629b6112ed1fc63"
-LOCAL_IMAGE = f"ocy-opencode:{OPENCODE_VERSION}"
-PROXY_IMAGE = "ocy-tinyproxy:1"
+OPENCODE_IMAGE = "ocy-opencode"
+PROXY_IMAGE = "ocy-tinyproxy"
 PROXY_PORT = 8888
 
 CONFIG_ROOT = Path.home() / ".config" / "ocy"
@@ -61,7 +60,7 @@ SEED_FILES = {
     "managed.json": "managed.json",
 }
 
-BOLD, GREEN, YELLOW, RED, CYAN = "1", "32", "33", "31", "36"
+BOLD, YELLOW, RED = "1", "33", "31"
 
 
 def paint(text, code, stream=sys.stderr):
@@ -72,16 +71,6 @@ def paint(text, code, stream=sys.stderr):
 
 def info(msg):
     print(f"{paint('INFO:', BOLD)} {msg}", file=sys.stderr)
-
-
-def box(lines, code):
-    limit = shutil.get_terminal_size().columns - 4
-    lines = [part for line in lines for part in (textwrap.wrap(line, limit) or [""])]
-    width = max(len(line) for line in lines)
-    print(paint("╭" + "─" * (width + 2) + "╮", code), file=sys.stderr)
-    for line in lines:
-        print(paint(f"│ {line.ljust(width)} │", code), file=sys.stderr)
-    print(paint("╰" + "─" * (width + 2) + "╯", code), file=sys.stderr)
 
 
 def warn(msg):
@@ -124,6 +113,8 @@ def require_podman():
 
 
 def check_mount(cwd, force):
+    if any(c in str(cwd) for c in ":,"):
+        die(f"Refusing to mount: {cwd} contains ':' or ',', which Podman reads as a mount separator.")
     home = Path.home().resolve()
     if not cwd.is_relative_to(home) or cwd == home:
         reason = f"{cwd} is not a subfolder of {home}"
@@ -222,6 +213,14 @@ def read_policy(path):
     allowlist = policy.get("allowlist")
     if not isinstance(allowlist, list) or not all(isinstance(h, str) and h for h in allowlist):
         die(f"{path}: allowlist must be a list of non-empty regex strings.")
+    for host in allowlist:
+        # tinyproxy matches anywhere in the host, so an unanchored pattern widens the boundary
+        if not (host.startswith("^") and host.endswith("$")):
+            die(f"{path}: allowlist entry {host!r} must start with ^ and end with $.")
+        try:
+            re.compile(host)
+        except re.error as e:
+            die(f"{path}: allowlist entry {host!r} is not a valid regex: {e}.")
     dns = policy.get("dns", "")
     if not isinstance(dns, str) or (dns and not valid_ip(dns)):
         die(f"{path}: dns must be an IP address or an empty string.")
@@ -235,7 +234,9 @@ def resolve_seed(slug, args):
     if args.dry_run or not sys.stdin.isatty():
         die("No seed set for this folder. Run 'ocy seed set <name>'.")
     names = seed_names()
-    box(["No seed set for this folder. Choose one:", ""] + names, CYAN)
+    print("No seed set for this folder. Choose one:", file=sys.stderr)
+    for name in names:
+        print(f"  {name}", file=sys.stderr)
     choice = ""
     while choice not in names:
         choice = input("Seed: ").strip()
@@ -245,7 +246,7 @@ def resolve_seed(slug, args):
 
 
 def announce_seed(name, network):
-    box([f"Seed: {name} - network: {network}."], CYAN if network == "isolated" else GREEN)
+    info(f"Seed: {name} - network: {network}.")
 
 
 def seed_command(args, cwd):
@@ -284,19 +285,6 @@ def copy_changes(slug, seed):
     return changes
 
 
-def print_diff(lines):
-    for line in lines:
-        if line.startswith("+") and not line.startswith("+++"):
-            code = GREEN
-        elif line.startswith("-") and not line.startswith("---"):
-            code = RED
-        elif line.startswith("@@"):
-            code = CYAN
-        else:
-            code = None
-        print(paint(line, code, sys.stdout) if code else line)
-
-
 def config_command(args, cwd):
     slug = project_slug(cwd)
     if args.action == "path":
@@ -308,10 +296,15 @@ def config_command(args, cwd):
         info("Config matches the seed.")
         return
     for lines in changes:
-        print_diff(lines)
+        print("\n".join(lines))
     if args.action == "diff":
         return
-    answer = input(f"Reset this folder's config to seed {seed.name}? [y/N] ").strip().lower()
+    if shutil.which("podman") and container_running(isolation_name(slug)):
+        die("A session is running in this folder. Run 'ocy kill' first.")
+    try:
+        answer = input(f"Reset this folder's config to seed {seed.name}? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
     if answer != "y":
         info("Cancelled.")
         return
@@ -328,6 +321,23 @@ def tty_flags():
     return ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
 
 
+def image_tag(name, context, salt=""):
+    digest = hashlib.sha256(salt.encode())
+    for path in sorted(Path(context).rglob("*")):
+        if path.is_file():
+            digest.update(str(path.relative_to(context)).encode())
+            digest.update(path.read_bytes())
+    return f"{name}:{digest.hexdigest()[:12]}"
+
+
+def opencode_image():
+    return image_tag(OPENCODE_IMAGE, IMAGES / "opencode", OPENCODE_VERSION + OPENCODE_DIGEST)
+
+
+def proxy_image():
+    return image_tag(PROXY_IMAGE, IMAGES / "proxy")
+
+
 def build_if_missing(tag, context, build_args=()):
     if subprocess.run(["podman", "image", "inspect", tag], capture_output=True).returncode == 0:
         return
@@ -337,7 +347,7 @@ def build_if_missing(tag, context, build_args=()):
 
 
 def ensure_image():
-    build_if_missing(LOCAL_IMAGE, IMAGES / "opencode", [
+    build_if_missing(opencode_image(), IMAGES / "opencode", [
         "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}",
         "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}",
     ])
@@ -355,14 +365,14 @@ def start_isolation(slug, policy):
     allowlist.write_text("\n".join(policy["allowlist"]) + "\n")
     if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", net]).returncode != 0:
         die(f"Could not create internal network {net}.")
-    build_if_missing(PROXY_IMAGE, IMAGES / "proxy")
+    build_if_missing(proxy_image(), IMAGES / "proxy")
     dns = ["--dns", policy["dns"]] if policy["dns"] else []
     run_proxy = subprocess.run([
         "podman", "run", "-d", "--name", proxy, "--network", "podman", *dns,
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
         "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
-        PROXY_IMAGE,
+        proxy_image(),
     ])
     if run_proxy.returncode != 0 or not container_running(proxy):
         remove_isolation(slug)
@@ -385,7 +395,6 @@ def network_args(slug, isolated, proxy_ip):
     return [
         "--network", isolation_name(slug),
         "-e", f"HTTPS_PROXY={url}", "-e", f"https_proxy={url}",
-        "-e", f"HTTP_PROXY={url}", "-e", f"http_proxy={url}",
         "-e", "NO_PROXY=localhost,127.0.0.1,::1", "-e", "no_proxy=localhost,127.0.0.1,::1",
     ]
 
@@ -404,7 +413,7 @@ def agent_command(cwd, slug, name, seed_name, net):
         "-v", f"{project_home(slug)}:/root:z",
         "-v", f"{folder_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         "--entrypoint", "/usr/local/bin/opencode",
-        LOCAL_IMAGE,
+        opencode_image(),
     ]
 
 
@@ -413,12 +422,17 @@ def project_home(slug):
 
 
 def run(cmd):
-    # Ctrl-C reaches podman directly; ocy must survive it to tear down
-    old = signal.signal(signal.SIGINT, lambda *_: None)
+    # Ctrl-C, closing the terminal and kill must reach podman; ocy must survive to tear down
+    def ignore(*_):
+        pass
+
+    handled = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+    old = {sig: signal.signal(sig, ignore) for sig in handled}
     try:
         return subprocess.run(cmd).returncode
     finally:
-        signal.signal(signal.SIGINT, old)
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
 
 
 def kill_command(name, slug):
@@ -441,6 +455,8 @@ def main():
     args = parse(sys.argv[1:])
     cwd = Path.cwd().resolve()
 
+    if args.dry_run and args.command:
+        die("--dry-run only works with plain ocy.")
     if args.command == "seed":
         seed_command(args, cwd)
         return
@@ -450,7 +466,7 @@ def main():
 
     require_podman()
     slug = project_slug(cwd)
-    name = f"ocy-{slug}"
+    name = isolation_name(slug)
     if args.command == "kill":
         kill_command(name, slug)
         return

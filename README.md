@@ -67,6 +67,7 @@ allowlist = [
 
 - `network` and `allowlist` are required. `dns` is optional.
 - Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops the start. It never falls back to open.
+- Each allowlist entry must start with `^` and end with `$`, and be a valid extended regex. Matching is case-insensitive against the host name.
 - `allowlist` is ignored when `network = "open"`.
 - The policy is read from the folder's copy on every start.
 
@@ -115,6 +116,7 @@ The tests replace Podman with a fake that records its arguments, so they check w
 ## Notes
 
 - Snapshots need a git repository. Commit or back up before large agent runs.
-- The proxy only forwards to port 443. Internal services on other ports, and corporate TLS-inspection certificates, are not handled yet.
+- The proxy only forwards HTTPS (`CONNECT`) to port 443; plain HTTP is not proxied. Internal services on other ports, and corporate TLS-inspection certificates, are not handled yet.
 - The proxy and network are removed when the session exits. If `ocy` is killed with SIGKILL, the next start or `ocy kill` in that folder removes them.
+- Folder state lives in `~/.local/share/ocy/<name>-<hash>/`. Delete it to forget a folder; moving or renaming a folder starts fresh state there.
 - Earlier development builds used `ocx` and profiles (`~/.config/ocx`). They are not read by `ocy`.
