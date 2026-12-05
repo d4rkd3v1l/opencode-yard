@@ -2,7 +2,7 @@
 
 Run OpenCode in a container, scoped to the current folder. A light enclosure, not a jail: the folder is the yard, and only the network in isolated seeds is a hard boundary.
 
-Not affiliated with OpenCode.
+Not affiliated with OpenCode. The `ocy` on crates.io and PyPI is a different project; this one is not published there.
 
 ## Requirements
 
