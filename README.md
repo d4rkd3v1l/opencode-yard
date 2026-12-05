@@ -1,8 +1,12 @@
-# opencode-yard (`ocy`)
+# opencode-yard
 
-Run OpenCode in a container, scoped to the current folder. A light enclosure, not a jail: the folder is the yard, and only the network in isolated seeds is a hard boundary.
+Run OpenCode in a container, scoped to the current folder. A light enclosure,
+not a jail: the folder is the yard, and only the network in isolated seeds is a
+hard boundary.
 
-This is early-stage software. Much of the code was written with AI assistance and reviewed by hand; the proxy has been tested with a fake Podman and one real smoke test. Review it yourself before you rely on it for sensitive work.
+This is early-stage software. Much of the code was written with AI assistance
+and reviewed by hand; the proxy has been tested with a fake Podman and one real
+smoke test. Review it yourself before you rely on it for sensitive work.
 
 Not affiliated with OpenCode.
 
@@ -28,18 +32,26 @@ ocy kill               # remove this folder's container, proxy and network, runn
 ocy --dry-run          # print the container command only
 ```
 
-One session runs per folder. Use tmux tabs or windows for more. If `ocy` refuses to start because a container for the folder exists, a session is still running or a killed one left its container behind; `ocy kill` removes it.
+One session runs per folder. Use tmux tabs or windows for more. If `ocy`
+refuses to start because a container for the folder exists, a session is still
+running or a killed one left its container behind; `ocy kill` removes it.
 
 ## Seeds
 
-A seed is a complete set of settings: the OpenCode config, CLI preferences, network policy and guardrails. You choose one per folder, and it is copied into that folder once.
+A seed is a complete set of settings: the OpenCode config, CLI preferences,
+network policy and guardrails. You choose one per folder, and it is copied into
+that folder once.
 
 The first run in a folder asks for a seed. Two are shipped:
 
 - **home**: open network, for private projects.
-- **work**: isolated network, only allowlisted hosts. Put your company's provider host in its allowlist before using it.
+- **work**: isolated network, only allowlisted hosts. Put your company's
+  provider host in its allowlist before using it.
 
-Seeds live in `~/.config/ocy/seeds/<name>/`. A shipped seed is copied there the first time you start a session or set a seed, if the directory is missing. A dry run reads shipped seeds without creating anything. After that the host copy is yours to edit. Each seed contains:
+Seeds live in `~/.config/ocy/seeds/<name>/`. A shipped seed is copied there
+the first time you start a session or set a seed, if the directory is missing.
+A dry run reads shipped seeds without creating anything. After that the host
+copy is yours to edit. Each seed contains:
 
 | File | Purpose | Where it goes in a folder |
 | --- | --- | --- |
@@ -48,7 +60,9 @@ Seeds live in `~/.config/ocy/seeds/<name>/`. A shipped seed is copied there the 
 | `ocy.toml` | Network policy, see below | `ocy.toml`, not mounted into the agent |
 | `managed.json` | Guardrails, see Security model | `managed.json`, mounted read-only at `/etc/opencode/opencode.json` |
 
-The rule is the same at every level: **a seed is copied once, then it is the folder's own copy.** Edits to a seed do not reach existing folders. Edits to a folder's copy do not reach the seed.
+The rule is the same at every level: **a seed is copied once, then it is the
+folder's own copy.** Edits to a seed do not reach existing folders. Edits to a
+folder's copy do not reach the seed.
 
 ```sh
 ocy seed show          # this folder's seed
@@ -67,13 +81,17 @@ allowlist = [
 ]
 ```
 
-- `network` and `allowlist` are required. `dns` is optional and only used when isolated.
-- Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops the start. It never falls back to open.
-- Each allowlist entry must start with `^` and end with `$`, and be a valid extended regex. Matching is case-insensitive against the host name.
+- `network` and `allowlist` are required. `dns` is optional and only used when
+  isolated.
+- Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops
+  the start. It never falls back to open.
+- Each allowlist entry must start with `^` and end with `$`, and be a valid
+  extended regex. Matching is case-insensitive against the host name.
 - `allowlist` is ignored when `network = "open"`.
 - The policy is read from the folder's copy on every start.
 
-Plugins listed in `opencode.jsonc` are installed from npm on first run, so keep `registry.npmjs.org` in the allowlist of isolated seeds that use plugins.
+Plugins listed in `opencode.jsonc` are installed from npm on first run, so keep
+`registry.npmjs.org` in the allowlist of isolated seeds that use plugins.
 
 ## Config
 
@@ -83,17 +101,20 @@ ocy config diff        # what reset would change
 ocy config reset       # copy the seed's four files back (shows the diff, asks first)
 ```
 
-In a diff, `-` lines are in this folder's copy and would be lost, and `+` lines come from the seed.
+In a diff, `-` lines are in this folder's copy and would be lost, and `+` lines
+come from the seed.
 
 ## Updating shipped seeds
 
-When the repo changes a shipped seed, host seeds and existing folders are not updated. Compare by hand when you want to take a change:
+When the repo changes a shipped seed, host seeds and existing folders are not
+updated. Compare by hand when you want to take a change:
 
 ```sh
 diff -r <ocy-dir>/templates/seeds ~/.config/ocy/seeds
 ```
 
-Merge what you want into your host seed, then run `ocy config reset` in folders that should get it.
+Merge what you want into your host seed, then run `ocy config reset` in folders
+that should get it.
 
 ## Tests
 
@@ -102,26 +123,43 @@ python3 -m unittest discover -s tests
 OCY_PODMAN_SMOKE=1 python3 -m unittest discover -s tests   # also runs one check against real Podman
 ```
 
-The tests replace Podman with a fake that records its arguments, so they check what `ocy` asks Podman to do, not what Podman does with it.
+The tests replace Podman with a fake that records its arguments, so they check
+what `ocy` asks Podman to do, not what Podman does with it.
 
 ## Security model
 
-- The container runs read-only with all capabilities dropped and no privilege escalation.
-- Only the folder and a per-folder `home` are writable, plus `/tmp`. `ocy.toml`, `managed.json` and the allowlist live outside `home`, so the agent cannot change them.
-- The agent can write anything in the folder, including `.git/config` and `.git/hooks`. Review git config and hooks before running git on the host.
-- **Network is the only hard boundary, and only in isolated seeds.** Each isolated folder gets its own internal network and its own proxy. The agent can reach nothing but that proxy, and the proxy forwards `CONNECT` to port 443 for allowlisted hosts only. Other folders' containers are not reachable.
-- The open network has full network access, so anything in the folder can leave the machine.
-- `managed.json` denies `git push`, and asks before `rm`, `git reset --hard` and `git clean`. These are guardrails, not a boundary: a creative command can get past a pattern.
-- Anything in the folder is visible to the agent, including secrets such as a token in a remote URL in `.git/config` or a `.env` file.
-- A folder's `opencode.json` can add MCP servers and providers. Within a seed, `managed.json` is the only thing that restricts the agent, and it lives in the seed, not the repo.
+- The container runs read-only with all capabilities dropped and no privilege
+  escalation.
+- Only the folder and a per-folder `home` are writable, plus `/tmp`.
+  `ocy.toml`, `managed.json` and the allowlist live outside `home`, so the agent
+  cannot change them.
+- The agent can write anything in the folder, including `.git/config` and
+  `.git/hooks`. Review git config and hooks before running git on the host.
+- **Network is the only hard boundary, and only in isolated seeds.** Each
+  isolated folder gets its own internal network and its own proxy. The agent
+  can reach nothing but that proxy, and the proxy forwards `CONNECT` to port
+  443 for allowlisted hosts only. Other folders' containers are not reachable.
+- The open network has full network access, so anything in the folder can
+  leave the machine.
+- `managed.json` denies `git push`, and asks before `rm`, `git reset --hard`
+  and `git clean`. These are guardrails, not a boundary: a creative command can
+  get past a pattern.
+- Anything in the folder is visible to the agent, including secrets such as a
+  token in a remote URL in `.git/config` or a `.env` file.
+- A folder's `opencode.json` can add MCP servers and providers. Within a seed,
+  `managed.json` is the only thing that restricts the agent, and it lives in the
+  seed, not the repo.
 
 ## Notes
 
 - Snapshots need a git repository. Commit or back up before large agent runs.
-- The proxy only forwards HTTPS (`CONNECT`) to port 443; plain HTTP is not proxied. Internal services on other ports, and corporate TLS-inspection certificates, are not handled yet.
-- The proxy and network are removed when the session exits. If `ocy` is killed with SIGKILL, the next start or `ocy kill` in that folder removes them.
-- Folder state lives in `~/.local/share/ocy/<name>-<hash>/`. Delete it to forget a folder; moving or renaming a folder starts fresh state there.
-- Earlier development builds used `ocx` and profiles (`~/.config/ocx`). They are not read by `ocy`.
+- The proxy only forwards HTTPS (`CONNECT`) to port 443; plain HTTP is not
+  proxied. Internal services on other ports, and corporate TLS-inspection
+  certificates, are not handled yet.
+- The proxy and network are removed when the session exits. If `ocy` is killed
+  with SIGKILL, the next start or `ocy kill` in that folder removes them.
+- Folder state lives in `~/.local/share/ocy/<name>-<hash>/`. Delete it to
+  forget a folder; moving or renaming a folder starts fresh state there.
 
 ## License
 
