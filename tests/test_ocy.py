@@ -134,6 +134,31 @@ class Logic(unittest.TestCase):
         self.assertEqual(policy["network"], "isolated")
         self.assertEqual(policy["allowlist"], ["^registry\\.npmjs\\.org$"])
 
+    def test_allowlist_host_allows_any_port(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text("network = \"isolated\"\nallowlist = ['^example\\.com$']\n")
+        policy = quiet(ocy.read_policy, path)
+        self.assertEqual(policy["filter"], [r"^(example\.com)(:[0-9]+)?$"])
+
+    def test_allowlist_port_is_enforced(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text("network = \"isolated\"\nallowlist = ['^example\\.com:8080$']\n")
+        policy = quiet(ocy.read_policy, path)
+        self.assertEqual(policy["filter"], [r"^(example\.com):8080$"])
+
+    def test_invalid_allowlist_ports_fail_closed(self):
+        path = Path(HOME) / "ocy.toml"
+        bad = [
+            "network = \"isolated\"\nallowlist = ['^example\\.com:0$']\n",
+            "network = \"isolated\"\nallowlist = ['^example\\.com:65536$']\n",
+            "network = \"isolated\"\nallowlist = ['^example\\.com:abc$']\n",
+            "network = \"isolated\"\nallowlist = ['^example\\.com(:443)?$']\n",
+        ]
+        for text in bad:
+            path.write_text(text)
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                quiet(ocy.read_policy, path)
+
     def test_invalid_policy_fails_closed(self):
         path = Path(HOME) / "ocy.toml"
         bad = [
@@ -207,10 +232,11 @@ class Shipped(unittest.TestCase):
         managed = json.loads((ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text())
         self.assertIn({"action": "tool.use", "resource": "shell:git push *", "effect": "deny"}, managed["policies"])
 
-    def test_proxy_only_forwards_https_to_allowlist(self):
+    def test_proxy_is_connect_only_and_filters_host_port(self):
         conf = (ocy.IMAGES / "proxy" / "tinyproxy.conf").read_text().splitlines()
-        for line in ("FilterDefaultDeny Yes", "FilterExtended Yes", "ConnectPort 443", 'Filter "/etc/tinyproxy/allowlist"'):
+        for line in ("FilterDefaultDeny Yes", "FilterURLs On", "FilterExtended Yes", 'Filter "/etc/tinyproxy/allowlist"'):
             self.assertIn(line, conf)
+        self.assertFalse(any(line.startswith("ConnectPort") for line in conf))
 
 
 class Podman(unittest.TestCase):
@@ -338,7 +364,7 @@ class Podman(unittest.TestCase):
         self.assertTrue((self.folder() / "home/.config/opencode/opencode.json").exists())
         self.assertTrue((self.folder() / "home/.config/opencode/cli.json").exists())
         self.assertTrue((self.folder() / "managed.json").exists())
-        self.assertIn("registry", (self.folder() / "allowlist").read_text())
+        self.assertEqual((self.folder() / "allowlist").read_text(), r"^(registry\.npmjs\.org)(:[0-9]+)?$" + "\n")
 
     def test_first_start_creates_host_seeds_from_repo(self):
         r = self.run_seed("work")
@@ -524,7 +550,8 @@ class PodmanSmoke(unittest.TestCase):
     def test_proxy_address_is_found_on_real_podman(self):
         slug = f"smoke-{os.getpid()}"
         ocy.folder_dir(slug).mkdir(parents=True, exist_ok=True)
-        policy = {"network": "isolated", "dns": "", "allowlist": ["^registry\\.npmjs\\.org$"]}
+        allowlist = ["^registry\\.npmjs\\.org$"]
+        policy = {"network": "isolated", "dns": "", "allowlist": allowlist, "filter": ocy.filter_lines(allowlist)}
         try:
             ip = quiet(ocy.start_isolation, slug, policy)
             self.assertRegex(ip, r"^\d+\.\d+\.\d+\.\d+$")
@@ -532,26 +559,42 @@ class PodmanSmoke(unittest.TestCase):
             ocy.remove_isolation(slug)
             shutil.rmtree(ocy.folder_dir(slug), ignore_errors=True)
 
-    def test_proxy_blocks_unlisted_hosts(self):
+    def connect(self, slug, ip, target):
+        return subprocess.run([
+            "podman", "run", "--rm", "--network", ocy.isolation_name(slug),
+            "--entrypoint", "sh", ocy.proxy_image(),
+            "-c", f"printf 'CONNECT {target} HTTP/1.0\\r\\n\\r\\n' | nc -w 3 {ip} 8888",
+        ], capture_output=True, text=True)
+
+    def test_proxy_filters_connect_host_and_port(self):
         slug = f"smoke-filter-{os.getpid()}"
         ocy.folder_dir(slug).mkdir(parents=True, exist_ok=True)
-        policy = {"network": "isolated", "dns": "", "allowlist": [r"^example\.com$"]}
+        allowlist = [r"^example\.com:443$"]
+        policy = {"network": "isolated", "dns": "", "allowlist": allowlist, "filter": ocy.filter_lines(allowlist)}
         try:
             ip = quiet(ocy.start_isolation, slug, policy)
 
-            def fetch(url):
-                return subprocess.run([
-                    "podman", "run", "--rm", "--network", ocy.isolation_name(slug),
-                    "-e", f"http_proxy=http://{ip}:8888",
-                    "--entrypoint", "wget", ocy.proxy_image(), "-q", "-O-", "-T", "5", url,
-                ], capture_output=True, text=True)
+            allowed = self.connect(slug, ip, "example.com:443")
+            self.assertIn("200", allowed.stdout + allowed.stderr)
 
-            blocked = fetch("http://blocked.example.org/")
-            self.assertNotEqual(blocked.returncode, 0)
-            self.assertIn("403", blocked.stderr + blocked.stdout)
+            wrong_port = self.connect(slug, ip, "example.com:80")
+            self.assertIn("403", wrong_port.stdout + wrong_port.stderr)
 
-            allowed = fetch("http://example.com/")
-            self.assertNotIn("403", allowed.stderr + allowed.stdout)
+            blocked = self.connect(slug, ip, "blocked.example.org:443")
+            self.assertIn("403", blocked.stdout + blocked.stderr)
+        finally:
+            ocy.remove_isolation(slug)
+            shutil.rmtree(ocy.folder_dir(slug), ignore_errors=True)
+
+    def test_host_without_port_allows_any_connect_port(self):
+        slug = f"smoke-any-port-{os.getpid()}"
+        ocy.folder_dir(slug).mkdir(parents=True, exist_ok=True)
+        allowlist = [r"^example\.com$"]
+        policy = {"network": "isolated", "dns": "", "allowlist": allowlist, "filter": ocy.filter_lines(allowlist)}
+        try:
+            ip = quiet(ocy.start_isolation, slug, policy)
+            allowed = self.connect(slug, ip, "example.com:80")
+            self.assertIn("200", allowed.stdout + allowed.stderr)
         finally:
             ocy.remove_isolation(slug)
             shutil.rmtree(ocy.folder_dir(slug), ignore_errors=True)

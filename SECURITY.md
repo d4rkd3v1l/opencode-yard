@@ -19,10 +19,11 @@ The latest release and `main`. Older tags do not get fixes.
 ## In scope
 
 `ocy` promises one hard boundary: in an isolated seed, the agent can reach only
-allowlisted hosts, over HTTPS on port 443, through the proxy. Reports that
-break that promise are the most useful:
+allowlisted host:port pairs, through a `CONNECT` tunnel. A host-only entry
+allows every TCP port; `host:port` allows only that port. Reports that break
+that promise are the most useful:
 
-- reaching a host that is not on the allowlist, or a port other than 443,
+- reaching a host or port that is not on the allowlist,
 - reading or changing `ocy.toml` or `managed.json` from inside the container,
 - escaping the container, or writing outside the mounted folder and `home`,
 - `ocy` itself leaking a credential, for example into logs or a command line.
@@ -36,5 +37,6 @@ These are known limits, described in the README:
 - The `home` seed has full network access by design.
 - Anything in the mounted folder is visible to the agent, including secrets in
   `.git/config` or `.env` files.
-- The proxy does not handle plain HTTP, other ports, or corporate
-  TLS-inspection certificates.
+- The proxy only accepts `CONNECT`; a plain HTTP request sent in normal proxy
+  form is denied. Plaintext HTTP can still be sent inside a `CONNECT` tunnel.
+- Corporate TLS-inspection certificates are not handled.

@@ -203,6 +203,30 @@ def valid_ip(text):
         return False
 
 
+def filter_line(entry, path):
+    port_match = re.search(r":(\d+)\$$", entry)
+    if port_match:
+        port = int(port_match.group(1))
+        if not 1 <= port <= 65535:
+            die(f"{path}: allowlist entry {entry!r} has a port outside 1-65535.")
+        host = entry[:port_match.start()] + "$"
+    else:
+        port = None
+        host = entry
+    inner = host[1:-1]
+    if not inner:
+        die(f"{path}: allowlist entry {entry!r} has an empty host.")
+    if ":" in inner:
+        die(f"{path}: allowlist entry {entry!r} must be a host or host:port.")
+    if port is None:
+        return f"^({inner})(:[0-9]+)?$"
+    return f"^({inner}):{port}$"
+
+
+def filter_lines(allowlist, path="<policy>"):
+    return [filter_line(host, path) for host in allowlist]
+
+
 def read_policy(path):
     try:
         policy = tomllib.loads(path.read_text())
@@ -221,6 +245,7 @@ def read_policy(path):
             re.compile(host)
         except re.error as e:
             die(f"{path}: allowlist entry {host!r} is not a valid regex: {e}.")
+    policy["filter"] = filter_lines(allowlist, path)
     dns = policy.get("dns", "")
     if not isinstance(dns, str) or (dns and not valid_ip(dns)):
         die(f"{path}: dns must be an IP address or an empty string.")
@@ -362,7 +387,7 @@ def start_isolation(slug, policy):
     net, proxy = isolation_name(slug), proxy_name(slug)
     remove_isolation(slug)
     allowlist = folder_dir(slug) / "allowlist"
-    allowlist.write_text("\n".join(policy["allowlist"]) + "\n")
+    allowlist.write_text("\n".join(policy["filter"]) + "\n")
     if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", net]).returncode != 0:
         die(f"Could not create internal network {net}.")
     build_if_missing(proxy_image(), IMAGES / "proxy")

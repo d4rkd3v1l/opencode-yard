@@ -77,7 +77,8 @@ ocy seed path          # the seed directory for this folder
 network = "isolated"     # "open" or "isolated"
 dns = ""                 # used only when isolated; optional, one IP address; empty uses the host resolver
 allowlist = [
-  '^registry\.npmjs\.org$',   # one regex per host, used when network is "isolated"
+  '^registry\.npmjs\.org$',        # any TCP port
+  # '^llm\.example\.internal:8080$',  # only port 8080
 ]
 ```
 
@@ -86,7 +87,11 @@ allowlist = [
 - Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops
   the start. It never falls back to open.
 - Each allowlist entry must start with `^` and end with `$`, and be a valid
-  extended regex. Matching is case-insensitive against the host name.
+  extended regex. A host-only entry allows every TCP port; add `:port` before
+  the closing `$` to allow only that port (1-65535). Matching is
+  case-insensitive against the host, and against the port when one is given.
+- The proxy only accepts `CONNECT`. A plain HTTP request sent in normal proxy
+  form is denied; plaintext HTTP can still be sent inside a `CONNECT` tunnel.
 - `allowlist` is ignored when `network = "open"`.
 - The policy is read from the folder's copy on every start.
 
@@ -137,8 +142,10 @@ what `ocy` asks Podman to do, not what Podman does with it.
   `.git/hooks`. Review git config and hooks before running git on the host.
 - **Network is the only hard boundary, and only in isolated seeds.** Each
   isolated folder gets its own internal network and its own proxy. The agent
-  can reach nothing but that proxy, and the proxy forwards `CONNECT` to port
-  443 for allowlisted hosts only. Other folders' containers are not reachable.
+  can reach nothing but that proxy. The proxy accepts only `CONNECT` to
+  allowlisted host:port pairs: a host-only entry allows every TCP port, and
+  `host:port` allows only that port. Other folders' containers are not
+  reachable.
 - The open network has full network access, so anything in the folder can
   leave the machine.
 - `managed.json` denies `git push`, and asks before `rm`, `git reset --hard`
@@ -153,9 +160,9 @@ what `ocy` asks Podman to do, not what Podman does with it.
 ## Notes
 
 - Snapshots need a git repository. Commit or back up before large agent runs.
-- The proxy only forwards HTTPS (`CONNECT`) to port 443; plain HTTP is not
-  proxied. Internal services on other ports, and corporate TLS-inspection
-  certificates, are not handled yet.
+- The proxy only accepts `CONNECT`; a plain HTTP request sent in normal proxy
+  form is denied. Plaintext HTTP can still be sent inside a `CONNECT` tunnel.
+  Corporate TLS-inspection certificates are not handled yet.
 - The proxy and network are removed when the session exits. If `ocy` is killed
   with SIGKILL, the next start or `ocy kill` in that folder removes them.
 - Folder state lives in `~/.local/share/ocy/<name>-<hash>/`. Delete it to
