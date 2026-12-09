@@ -208,6 +208,50 @@ class Logic(unittest.TestCase):
         ocy.seed_into_folder(slug, seed, overwrite=True)
         self.assertEqual(target.read_text(), (seed / "opencode.jsonc").read_text())
 
+    def test_seed_copy_refuses_a_dangling_symlinked_target(self):
+        ocy.ensure_shipped_seeds()
+        slug = ocy.project_slug(Path("/home/x/link-file"))
+        outside = Path(HOME) / "outside-missing"
+        target = ocy.project_config(slug)
+        target.parent.mkdir(parents=True)
+        target.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            quiet(ocy.seed_into_folder, slug, ocy.SEED_ROOT / "home")
+        self.assertFalse(outside.exists())
+
+    def test_seed_reset_refuses_a_symlinked_target(self):
+        ocy.ensure_shipped_seeds()
+        slug = ocy.project_slug(Path("/home/x/link-reset"))
+        outside = Path(HOME) / "outside-file"
+        outside.write_text("keep")
+        target = ocy.project_config(slug)
+        target.parent.mkdir(parents=True)
+        target.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            quiet(ocy.seed_into_folder, slug, ocy.SEED_ROOT / "home", True)
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_seed_copy_refuses_a_symlinked_directory(self):
+        ocy.ensure_shipped_seeds()
+        slug = ocy.project_slug(Path("/home/x/link-dir"))
+        outside = Path(HOME) / "outside-dir"
+        outside.mkdir()
+        link = ocy.folder_dir(slug) / "home/.config/opencode"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            quiet(ocy.seed_into_folder, slug, ocy.SEED_ROOT / "home")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_lock_stops_a_second_start_in_the_same_folder(self):
+        slug = ocy.project_slug(Path("/home/x/lock"))
+        first = ocy.project_lock(slug)
+        try:
+            with self.assertRaises(SystemExit):
+                quiet(ocy.project_lock, slug)
+        finally:
+            first.close()
+
     def test_config_reset_shows_diff_and_keeps_edits_unless_confirmed(self):
         cwd = Path("/home/x/cfg")
         slug = ocy.project_slug(cwd)
@@ -333,6 +377,32 @@ class Podman(unittest.TestCase):
         self.assertIn(f"--env-file {env}", r.stdout)
         self.assertNotIn("supersecret", r.stdout)
         self.assertNotIn("OPENCODE_DISABLE_MODELS_FETCH=1", r.stdout)
+
+    def test_proxy_env_overrides_the_env_file(self):
+        config = self.home / ".config" / "ocy"
+        config.mkdir(parents=True)
+        env = config / "env"
+        env.write_text("HTTPS_PROXY=http://ignored:1\n")
+        env.chmod(0o600)
+        r = self.run_seed("work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        agent = [line for line in self.podman_lines() if line.startswith("run --rm")][0]
+        self.assertLess(agent.index("--env-file"), agent.index("HTTPS_PROXY"))
+
+    def test_dry_run_uses_the_folder_policy_once_it_exists(self):
+        self.run_seed("work")
+        self.set_policy('network = "open"\nallowlist = []\n')
+        r = self.run_ocy("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("HTTPS_PROXY", r.stdout)
+        self.assertNotIn(f"--network ocy-{self.slug()} ", r.stdout)
+
+    def test_start_warns_when_the_folder_policy_differs_from_the_seed(self):
+        self.run_seed("home")
+        self.run_ocy("seed", "set", "work")
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("copy uses open, but seed work does not", r.stderr)
 
     def test_dry_run_writes_nothing_to_host(self):
         r = self.run_ocy("--dry-run")

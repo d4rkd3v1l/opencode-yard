@@ -116,11 +116,14 @@ allowlist = [
 - Invalid TOML, an unknown `network`, a bad `dns` or a bad `allowlist` stops
   the start. It never falls back to open.
 - Each allowlist entry must start with `^` and end with `$`, and be a valid
-  extended regex. A host-only entry allows every TCP port; add `:port` before
-  the closing `$` to allow only that port (1-65535). Matching is
-  case-insensitive against the host, and against the port when one is given.
+  POSIX extended regex as implemented by tinyproxy. Python-only syntax such as
+  `(?:...)`, lookaround and `(?i)` stops the proxy at startup. A host-only entry
+  allows every TCP port; add `:port` before the closing `$` to allow only that
+  port (1-65535). Matching is case-insensitive against the host, and against the
+  port when one is given.
 - The proxy only accepts `CONNECT`. A plain HTTP request sent in normal proxy
   form is denied; plaintext HTTP can still be sent inside a `CONNECT` tunnel.
+  Corporate TLS-inspection certificates are not handled yet.
 - `allowlist` is ignored when `network = "open"`.
 - The policy is read from the folder's copy on every start.
 
@@ -169,6 +172,8 @@ what `ocy` asks Podman to do, not what Podman does with it.
   cannot change them.
 - The agent can write anything in the folder, including `.git/config` and
   `.git/hooks`. Review git config and hooks before running git on the host.
+- The folder is mounted with `:z`, which relabels it for SELinux. `-f` also
+  allows folders such as `/etc`; the agent then gets read-write access there.
 - **Network is the only hard boundary, and only in isolated seeds.** Each
   isolated folder gets its own internal network and its own proxy. The agent
   can reach nothing but that proxy. The proxy accepts only `CONNECT` to
@@ -192,11 +197,11 @@ what `ocy` asks Podman to do, not what Podman does with it.
 ## Notes
 
 - Snapshots need a git repository. Commit or back up before large agent runs.
-- The proxy only accepts `CONNECT`; a plain HTTP request sent in normal proxy
-  form is denied. Plaintext HTTP can still be sent inside a `CONNECT` tunnel.
-  Corporate TLS-inspection certificates are not handled yet.
+- OpenCode images are tagged by their contents, so an update leaves the old one
+  on disk. `podman image prune` removes unused `ocy-*` images.
 - The proxy and network are removed when the session exits. If `ocy` is killed
-  with SIGKILL, the next start or `ocy kill` in that folder removes them.
+  with SIGKILL, or SIGTERM during startup, the next start or `ocy kill` in that
+  folder removes them.
 - Folder state lives in `~/.local/share/ocy/<name>-<hash>/`. Delete it to
   forget a folder; moving or renaming a folder starts fresh state there.
 

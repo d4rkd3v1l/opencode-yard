@@ -21,6 +21,7 @@ Colours are used on a terminal; set NO_COLOR to turn them off.
 
 import argparse
 import difflib
+import fcntl
 import hashlib
 import ipaddress
 import os
@@ -30,6 +31,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 if sys.version_info < (3, 11):
@@ -38,8 +40,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent
 IMAGES = ROOT / "images"
-TEMPLATES = ROOT / "templates"
-SHIPPED_SEEDS = TEMPLATES / "seeds"
+SHIPPED_SEEDS = ROOT / "templates" / "seeds"
 
 OPENCODE_VERSION = "2.4.1"
 OPENCODE_DIGEST = "sha256:10e340e3e86d7b23e95cd9960f5a934beae8a87593d7398b5629b6112ed1fc63"
@@ -144,6 +145,17 @@ def project_config(slug):
 
 def seed_file(slug):
     return STATE_ROOT / f"{slug}.seed"
+
+
+def project_lock(slug):
+    STATE_ROOT.mkdir(parents=True, exist_ok=True)
+    handle = open(STATE_ROOT / f"{slug}.lock", "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        die("Another ocy is running or starting in this folder. Run 'ocy kill' first.")
+    return handle
 
 
 def isolation_name(slug):
@@ -272,10 +284,6 @@ def resolve_seed(slug, args):
     return choice
 
 
-def announce_seed(name, network):
-    info(f"Seed: {name} - network: {network}.")
-
-
 def seed_command(args, cwd):
     slug = project_slug(cwd)
     if args.action == "list":
@@ -296,6 +304,9 @@ def seed_into_folder(slug, seed, overwrite=False):
     for name, rel in SEED_FILES.items():
         target = folder / rel
         if overwrite or not target.exists():
+            # the agent can write in the folder's home, so refuse symlinks out of the folder
+            if target.is_symlink() or not target.resolve().is_relative_to(folder.resolve()):
+                die(f"Refusing to write {target}: it is a symlink or points outside {folder}.")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(seed / name, target)
     return folder
@@ -401,6 +412,8 @@ def start_isolation(slug, policy):
         "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
         proxy_image(),
     ])
+    # tinyproxy parses the allowlist on startup and exits on a bad regex, after podman returns
+    time.sleep(0.2)
     if run_proxy.returncode != 0 or not container_running(proxy):
         remove_isolation(slug)
         die("Could not start proxy container. Check the allowlist and dns in ocy.toml.")
@@ -446,15 +459,11 @@ def agent_command(cwd, slug, name, seed_name, net):
         "-e", f"OCY_SEED={seed_name}",
         *env_file_args(),
         *net,
-        "-v", f"{project_home(slug)}:/root:z",
+        "-v", f"{folder_dir(slug) / 'home'}:/root:z",
         "-v", f"{folder_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         "--entrypoint", "/usr/local/bin/opencode",
         opencode_image(),
     ]
-
-
-def project_home(slug):
-    return folder_dir(slug) / "home"
 
 
 def run(cmd):
@@ -511,19 +520,23 @@ def main():
         return
 
     check_mount(cwd, args.force)
-    if not args.dry_run and subprocess.run(["podman", "container", "exists", name]).returncode == 0:
-        die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocy kill' to remove it.")
     if not args.dry_run:
+        lock = project_lock(slug)  # held until exit, so two starts in one folder cannot race
+        if subprocess.run(["podman", "container", "exists", name]).returncode == 0:
+            die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocy kill' to remove it.")
         ensure_shipped_seeds()
     seed = check_seed(resolve_seed(slug, args))
     if args.dry_run:
-        policy = read_policy(seed / "ocy.toml")
+        policy_path = folder_dir(slug) / "ocy.toml"
+        policy = read_policy(policy_path if policy_path.exists() else seed / "ocy.toml")
     else:
         seed_into_folder(slug, seed)
         policy = read_policy(folder_dir(slug) / "ocy.toml")
+        if read_policy(seed / "ocy.toml")["network"] != policy["network"]:
+            warn(f"This folder's copy uses {policy['network']}, but seed {seed.name} does not. Run 'ocy config diff'.")
         ensure_image()
     isolated = policy["network"] == "isolated"
-    announce_seed(seed.name, policy["network"])
+    info(f"Seed: {seed.name} - network: {policy['network']}.")
 
     if args.dry_run:
         print(shlex.join(agent_command(cwd, slug, name, seed.name, network_args(slug, isolated, "PROXY_IP"))))
