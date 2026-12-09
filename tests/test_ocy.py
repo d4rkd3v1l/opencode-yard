@@ -283,10 +283,22 @@ class Shipped(unittest.TestCase):
             for f in ("opencode.jsonc", "cli.json", "managed.json"):
                 json.loads((seed / f).read_text())
 
-    def test_guardrails_are_the_same_in_every_seed(self):
+    def test_shared_guardrails_are_the_same_in_every_seed(self):
+        home = json.loads((ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text())
+        work = json.loads((ocy.SHIPPED_SEEDS / "work" / "managed.json").read_text())
+        self.assertEqual(home["update"], work["update"])
+        self.assertEqual(home["permissions"], work["permissions"])
         self.assertEqual(
-            (ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text(),
-            (ocy.SHIPPED_SEEDS / "work" / "managed.json").read_text(),
+            [p for p in home["policies"] if p["action"] == "tool.use"],
+            [p for p in work["policies"] if p["action"] == "tool.use"],
+        )
+
+    def test_work_seed_blocks_remote_access_and_websearch(self):
+        managed = json.loads((ocy.SHIPPED_SEEDS / "work" / "managed.json").read_text())
+        self.assertIs(managed["websearch"], False)
+        self.assertIn(
+            {"action": "experimental.server.pair", "resource": "*", "effect": "deny"},
+            managed["policies"],
         )
 
     def test_managed_seed_denies_git_push(self):

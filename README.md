@@ -65,6 +65,31 @@ Only the path appears in `ocy --dry-run` and the process list, never the
 values. The agent can read the variables inside the container, and a same-user
 `podman inspect` can show them.
 
+### Quiet isolated use
+
+For the smallest amount of background traffic, add:
+
+```sh
+OPENCODE_DISABLE_MODELS_FETCH=1
+OPENCODE_DISABLE_AUTOUPDATE=1
+OPENCODE_DISABLE_FREE_MODELS=1
+```
+
+These stop the model catalog fetch (the bundled catalog is used instead), the
+update check, and the signed-out free-model fallback. OpenCode 2.5.0 sends no
+telemetry by default; leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset.
+`DO_NOT_TRACK` and `OPENCODE_DISABLE_TELEMETRY` are not implemented by this
+version.
+
+`OPENCODE_DISABLE_PROJECT_CONFIG=1` also ignores a repo's own `.opencode`
+config and project `AGENTS.md`. It is optional because it hides the repo's
+instructions too. The model provider is the one outbound connection you allow;
+add only its host to `ocy.toml`.
+
+`OPENCODE_DISABLE_AUTOUPDATE=1` is the reliable update switch. `"update":
+"disable"` in the folder's `opencode.json` also works, but the copy in
+`managed.json` is not read by the CLI updater in 2.5.0.
+
 ## Seeds
 
 A seed is a complete set of settings: the OpenCode config, CLI preferences,
@@ -185,6 +210,9 @@ what `ocy` asks Podman to do, not what Podman does with it.
 - `managed.json` denies `git push`, and asks before `rm`, `git reset --hard`
   and `git clean`. These are guardrails, not a boundary: a creative command can
   get past a pattern.
+- The work seed's `managed.json` denies `experimental.server.pair`, so OpenCode
+  cannot pair devices or start its remote tunnel, and it disables web search.
+  Network isolation remains the boundary; these settings only remove features.
 - Anything in the folder is visible to the agent, including secrets such as a
   token in a remote URL in `.git/config` or a `.env` file.
 - `~/.config/ocy/env` is not mounted, but the variables in it are passed to

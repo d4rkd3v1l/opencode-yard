@@ -42,8 +42,8 @@ ROOT = Path(__file__).resolve().parent
 IMAGES = ROOT / "images"
 SHIPPED_SEEDS = ROOT / "templates" / "seeds"
 
-OPENCODE_VERSION = "2.4.1"
-OPENCODE_DIGEST = "sha256:10e340e3e86d7b23e95cd9960f5a934beae8a87593d7398b5629b6112ed1fc63"
+OPENCODE_VERSION = "2.5.0"
+OPENCODE_DIGEST = "sha256:4d08817c271938d26ddfdc7cf8fd59e5b8b4bc02819e9107caf23215e25cf5a8"
 OPENCODE_IMAGE = "ocy-opencode"
 PROXY_IMAGE = "ocy-tinyproxy"
 PROXY_PORT = 8888
