@@ -12,6 +12,9 @@ best effort. Tell me if you want credit when it is published.
 
 This is a small, early-stage project. There is no bounty.
 
+The full threat model and known limits are in
+[docs/security.md](docs/security.md).
+
 ## Supported versions
 
 The latest release and `main`. Older tags do not get fixes.
