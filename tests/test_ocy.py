@@ -179,6 +179,23 @@ class Logic(unittest.TestCase):
         self.assertFalse(ocy.SEED_FILES["ocy.toml"].startswith("home"))
         self.assertFalse(ocy.SEED_FILES["managed.json"].startswith("home"))
 
+    def test_env_file_is_optional(self):
+        path = Path(HOME) / "env-missing"
+        with mock.patch.object(ocy, "ENV_FILE", path):
+            self.assertEqual(ocy.env_file_args(), [])
+
+    def test_env_file_is_passed_and_bad_permissions_warn(self):
+        path = Path(HOME) / "env-test"
+        path.write_text("OCY_TEST_API_KEY=secret\n")
+        path.chmod(0o600)
+        with mock.patch.object(ocy, "ENV_FILE", path):
+            self.assertEqual(ocy.env_file_args(), ["--env-file", str(path)])
+        path.chmod(0o644)
+        err = io.StringIO()
+        with mock.patch.object(ocy, "ENV_FILE", path), contextlib.redirect_stderr(err):
+            self.assertEqual(ocy.env_file_args(), ["--env-file", str(path)])
+        self.assertIn("chmod 600", err.getvalue())
+
     def test_seed_is_copied_into_folder_once(self):
         ocy.ensure_shipped_seeds()
         seed = ocy.SEED_ROOT / "home"
@@ -304,6 +321,18 @@ class Podman(unittest.TestCase):
             f"{self.folder()}/home:/root:z",
             f"{self.folder()}/managed.json:/etc/opencode/opencode.json:ro,z",
         ])
+
+    def test_env_file_is_forwarded_without_its_values(self):
+        config = self.home / ".config" / "ocy"
+        config.mkdir(parents=True)
+        env = config / "env"
+        env.write_text("OCY_TEST_API_KEY=supersecret\nOPENCODE_DISABLE_MODELS_FETCH=1\n")
+        env.chmod(0o600)
+        r = self.run_seed("home", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"--env-file {env}", r.stdout)
+        self.assertNotIn("supersecret", r.stdout)
+        self.assertNotIn("OPENCODE_DISABLE_MODELS_FETCH=1", r.stdout)
 
     def test_dry_run_writes_nothing_to_host(self):
         r = self.run_ocy("--dry-run")

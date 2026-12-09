@@ -12,6 +12,7 @@
 Paths:
   templates/seeds/<name>/                   shipped seeds, copied to the host once if missing
   ~/.config/ocy/seeds/<name>/               your seeds: opencode.jsonc, cli.json, ocy.toml, managed.json
+  ~/.config/ocy/env                         variables for the agent (Podman env-file)
   ~/.local/share/ocy/<name>-<hash>/         this folder's copy: home (mounted at /root), ocy.toml, managed.json
   ~/.local/share/ocy/<name>-<hash>.seed     the seed chosen for this folder
 
@@ -48,6 +49,7 @@ PROXY_PORT = 8888
 
 CONFIG_ROOT = Path.home() / ".config" / "ocy"
 SEED_ROOT = CONFIG_ROOT / "seeds"
+ENV_FILE = CONFIG_ROOT / "env"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocy"
 
 NETWORKS = ("open", "isolated")
@@ -424,6 +426,14 @@ def network_args(slug, isolated, proxy_ip):
     ]
 
 
+def env_file_args():
+    if not ENV_FILE.exists():
+        return []
+    if ENV_FILE.stat().st_mode & 0o077:
+        warn(f"{ENV_FILE} is readable by others; run chmod 600 {ENV_FILE}.")
+    return ["--env-file", str(ENV_FILE)]
+
+
 def agent_command(cwd, slug, name, seed_name, net):
     return [
         "podman", "run", "--rm", "--init", "--name", name, *tty_flags(),
@@ -434,6 +444,7 @@ def agent_command(cwd, slug, name, seed_name, net):
         "-v", f"{cwd}:/workspace:z",
         "-w", "/workspace",
         "-e", f"OCY_SEED={seed_name}",
+        *env_file_args(),
         *net,
         "-v", f"{project_home(slug)}:/root:z",
         "-v", f"{folder_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",

@@ -37,6 +37,9 @@ These are known limits, described in the README:
 - The `home` seed has full network access by design.
 - Anything in the mounted folder is visible to the agent, including secrets in
   `.git/config` or `.env` files.
+- Variables from `~/.config/ocy/env` are available inside the container. The
+  agent can read them, and a same-user `podman inspect` can show them. The file
+  itself is not mounted.
 - The proxy only accepts `CONNECT`; a plain HTTP request sent in normal proxy
   form is denied. Plaintext HTTP can still be sent inside a `CONNECT` tunnel.
 - Corporate TLS-inspection certificates are not handled.

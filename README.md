@@ -36,6 +36,35 @@ One session runs per folder. Use tmux tabs or windows for more. If `ocy`
 refuses to start because a container for the folder exists, a session is still
 running or a killed one left its container behind; `ocy kill` removes it.
 
+## Environment file
+
+Put API keys and OpenCode environment variables in `~/.config/ocy/env`:
+
+```sh
+mkdir -p ~/.config/ocy
+cat > ~/.config/ocy/env <<'EOF'
+ANTHROPIC_API_KEY=sk-ant-...
+OPENROUTER_API_KEY=sk-or-...
+
+# Any OpenCode environment variable works, for example:
+OPENCODE_DISABLE_MODELS_FETCH=1
+EOF
+chmod 600 ~/.config/ocy/env
+```
+
+The file is passed to Podman with `--env-file`, so values are literal: no
+quotes, no `export`, no inline comments. Only full lines starting with `#` are
+ignored. A line with just `NAME` takes the value from your shell when `ocy`
+starts, which is handy for a key you do not want on disk.
+
+`ocy`'s own `OCY_SEED` and, in isolated seeds, `HTTPS_PROXY` and `NO_PROXY`
+values take precedence. Do not put `HOME` or `PATH` here. A missing file means
+no extra variables.
+
+Only the path appears in `ocy --dry-run` and the process list, never the
+values. The agent can read the variables inside the container, and a same-user
+`podman inspect` can show them.
+
 ## Seeds
 
 A seed is a complete set of settings: the OpenCode config, CLI preferences,
@@ -153,6 +182,9 @@ what `ocy` asks Podman to do, not what Podman does with it.
   get past a pattern.
 - Anything in the folder is visible to the agent, including secrets such as a
   token in a remote URL in `.git/config` or a `.env` file.
+- `~/.config/ocy/env` is not mounted, but the variables in it are passed to
+  the container. The agent can read them, and a same-user `podman inspect` can
+  show them.
 - A folder's `opencode.json` can add MCP servers and providers. Within a seed,
   `managed.json` is the only thing that restricts the agent, and it lives in the
   seed, not the repo.
