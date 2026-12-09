@@ -287,15 +287,19 @@ class Shipped(unittest.TestCase):
         home = json.loads((ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text())
         work = json.loads((ocy.SHIPPED_SEEDS / "work" / "managed.json").read_text())
         self.assertEqual(home["update"], work["update"])
-        self.assertEqual(home["permissions"], work["permissions"])
+        self.assertEqual(
+            [p for p in home["permissions"] if p["action"] == "shell"],
+            [p for p in work["permissions"] if p["action"] == "shell"],
+        )
         self.assertEqual(
             [p for p in home["policies"] if p["action"] == "tool.use"],
             [p for p in work["policies"] if p["action"] == "tool.use"],
         )
 
-    def test_work_seed_blocks_remote_access_and_websearch(self):
+    def test_work_seed_blocks_remote_access_and_web_tools(self):
         managed = json.loads((ocy.SHIPPED_SEEDS / "work" / "managed.json").read_text())
         self.assertIs(managed["websearch"], False)
+        self.assertIn({"action": "webfetch", "resource": "*", "effect": "deny"}, managed["permissions"])
         self.assertIn(
             {"action": "experimental.server.pair", "resource": "*", "effect": "deny"},
             managed["policies"],

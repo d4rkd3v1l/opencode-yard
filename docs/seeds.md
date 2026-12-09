@@ -40,7 +40,11 @@ allowlist = [
 - The policy is read from the folder's copy on every start.
 
 Plugins listed in `opencode.jsonc` install from npm on first run, so keep
-`registry.npmjs.org` in the allowlist of isolated seeds that use plugins.
+`registry.npmjs.org` in the allowlist of seeds with `network = "isolated"` that
+use plugins.
+
+The work seed disables web fetch and search. That is a policy, not the boundary;
+the allowlist and the proxy are what limit where the agent can reach.
 
 ## Updating shipped seeds
 

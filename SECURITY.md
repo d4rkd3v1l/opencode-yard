@@ -21,10 +21,10 @@ The latest release and `main`. Older tags do not get fixes.
 
 ## In scope
 
-`ocy` promises one hard boundary: in an isolated seed, the agent can reach only
-allowlisted host:port pairs, through a `CONNECT` tunnel. A host-only entry
-allows every TCP port; `host:port` allows only that port. Reports that break
-that promise are the most useful:
+`ocy` promises one hard boundary: when `network = "isolated"`, the agent can
+reach only allowlisted host:port pairs, through a `CONNECT` tunnel. A host-only
+entry allows every TCP port; `host:port` allows only that port. Reports that
+break that promise are the most useful:
 
 - reaching a host or port that is not on the allowlist,
 - reading or changing `ocy.toml` or `managed.json` from inside the container,

@@ -1,8 +1,8 @@
 # opencode-yard
 
 Run OpenCode in a container, scoped to the current folder. A light enclosure,
-not a jail: the folder is the yard, and only the network in isolated seeds is a
-hard boundary.
+not a jail: the folder is the yard, and only the network of a seed with
+`network = "isolated"` is a hard boundary.
 
 Early-stage software. Much of the code was written with AI assistance and
 reviewed by hand. Review it before relying on it for sensitive work.
@@ -40,7 +40,7 @@ for a folder. The first run asks for one, then copies it into the folder once.
 Later edits to the seed do not reach existing folders.
 
 - **home**: open network, for private projects.
-- **work**: isolated network, only allowlisted hosts.
+- **work**: isolated network, only allowlisted hosts, no web fetch or search.
 
 | File | Purpose | In the folder |
 | --- | --- | --- |
@@ -82,9 +82,10 @@ Only the path appears in `--dry-run` and the process list, not the values. The
 agent can read the variables inside the container, and a same-user
 `podman inspect` can show them.
 
-The three `OPENCODE_DISABLE_*` lines stop the model catalog fetch, update check
-and signed-out free-model fallback. OpenCode 2.5.0 sends no telemetry by
-default; leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset.
+The three `OPENCODE_DISABLE_*` lines are safe defaults for every seed: they
+stop the model catalog fetch, update check and signed-out free-model fallback.
+OpenCode 2.5.0 sends no telemetry by default; leave
+`OTEL_EXPORTER_OTLP_ENDPOINT` unset.
 
 `OPENCODE_DISABLE_PROJECT_CONFIG=1` also ignores repo `.opencode` config and
 `AGENTS.md`. It is optional because it hides the repo's instructions too.
@@ -93,12 +94,13 @@ default; leave `OTEL_EXPORTER_OTLP_ENDPOINT` unset.
 
 - The container is read-only, drops all capabilities and cannot gain privileges.
 - Only the folder, a per-folder `home` and `/tmp` are writable.
-- **Network is the only hard boundary, and only in isolated seeds.** The agent
-  reaches only the folder's proxy; the proxy accepts `CONNECT` to allowlisted
-  `host` or `host:port` pairs. Other folders' containers are unreachable.
-- Open seeds have full network access.
+- **Network is the only hard boundary, and only when `network = "isolated"`.**
+  The agent reaches only the folder's proxy; the proxy accepts `CONNECT` to
+  allowlisted `host` or `host:port` pairs. Other folders' containers are
+  unreachable.
+- Seeds with `network = "open"` have full network access.
 - `managed.json` rules are guardrails, not a boundary. The work seed also
-  blocks pairing and remote tunnels and disables web search.
+  blocks pairing and remote tunnels and disables web fetch and search.
 - The agent can read anything in the folder, including `.env` files and tokens
   in `.git/config`, and can read the env-file variables.
 
