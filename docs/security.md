@@ -19,9 +19,9 @@ summary in the README.
 - Only seeds with `network = "isolated"` have a network boundary. Each gets its
   own internal network and proxy; the agent reaches nothing else. Other folders'
   containers are unreachable.
-- The proxy accepts only `CONNECT` to allowlisted host:port pairs. A host-only
-  entry allows every TCP port; `host:port` allows only that port. Normal-form
-  plain HTTP is denied, but plaintext HTTP can run inside `CONNECT`.
+- The proxy accepts `CONNECT` and plain HTTP to allowlisted host:port pairs. A
+  host-only entry allows every TCP port; `host:port` allows only that port.
+  Plain HTTP to an allowlisted destination is forwarded unencrypted.
 - Seeds with `network = "open"` have full network access; anything in the folder
   can leave.
 - Corporate TLS-inspection certificates are not handled.
@@ -59,5 +59,5 @@ features. Tool denies are best-effort: shell can still reach allowlisted hosts.
 - Guardrails are patterns, not a sandbox. Tool denies are best-effort; shell can
   reach allowlisted hosts.
 - Folder and env-file secrets are readable by the agent.
-- Plain HTTP can be tunneled through `CONNECT`.
+- Plain HTTP to allowlisted hosts is forwarded unencrypted.
 - TLS inspection is not supported.

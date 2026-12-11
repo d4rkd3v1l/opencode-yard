@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -138,13 +139,26 @@ class Logic(unittest.TestCase):
         path = Path(HOME) / "ocy.toml"
         path.write_text("network = \"isolated\"\nallowlist = ['^example\\.com$']\n")
         policy = quiet(ocy.read_policy, path)
-        self.assertEqual(policy["filter"], [r"^(example\.com)(:[0-9]+)?$"])
+        self.assertEqual(policy["filter"], [
+            r"^(example\.com)(:[0-9]+)?$",
+            r"^http://(example\.com)(:[0-9]+)?([/?].*)?$",
+        ])
 
     def test_allowlist_port_is_enforced(self):
         path = Path(HOME) / "ocy.toml"
         path.write_text("network = \"isolated\"\nallowlist = ['^example\\.com:8080$']\n")
         policy = quiet(ocy.read_policy, path)
-        self.assertEqual(policy["filter"], [r"^(example\.com):8080$"])
+        self.assertEqual(policy["filter"], [
+            r"^(example\.com):8080$",
+            r"^http://(example\.com):8080([/?].*)?$",
+        ])
+
+    def test_allowlist_filter_matches_plain_http_urls(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text("network = \"isolated\"\nallowlist = ['^example\\.com:8080$']\n")
+        policy = quiet(ocy.read_policy, path)
+        self.assertTrue(re.search(policy["filter"][1], "http://example.com:8080/sse"))
+        self.assertFalse(re.search(policy["filter"][1], "http://example.com:8081/sse"))
 
     def test_invalid_allowlist_ports_fail_closed(self):
         path = Path(HOME) / "ocy.toml"
@@ -309,7 +323,7 @@ class Shipped(unittest.TestCase):
         managed = json.loads((ocy.SHIPPED_SEEDS / "home" / "managed.json").read_text())
         self.assertIn({"action": "tool.use", "resource": "shell:git push *", "effect": "deny"}, managed["policies"])
 
-    def test_proxy_is_connect_only_and_filters_host_port(self):
+    def test_proxy_filters_host_port(self):
         conf = (ocy.IMAGES / "proxy" / "tinyproxy.conf").read_text().splitlines()
         for line in ("FilterDefaultDeny Yes", "FilterURLs On", "FilterExtended Yes", 'Filter "/etc/tinyproxy/allowlist"'):
             self.assertIn(line, conf)
@@ -371,6 +385,7 @@ class Podman(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"--network ocy-{self.slug()}", r.stdout)
         self.assertIn("HTTPS_PROXY=http://PROXY_IP:8888", r.stdout)
+        self.assertIn("HTTP_PROXY=http://PROXY_IP:8888", r.stdout)
         self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
 
     def test_agent_mounts_only_workspace_home_and_managed(self):
@@ -479,7 +494,11 @@ class Podman(unittest.TestCase):
         self.assertTrue((self.folder() / "home/.config/opencode/opencode.json").exists())
         self.assertTrue((self.folder() / "home/.config/opencode/cli.json").exists())
         self.assertTrue((self.folder() / "managed.json").exists())
-        self.assertEqual((self.folder() / "allowlist").read_text(), r"^(registry\.npmjs\.org)(:[0-9]+)?$" + "\n")
+        self.assertEqual(
+            (self.folder() / "allowlist").read_text(),
+            r"^(registry\.npmjs\.org)(:[0-9]+)?$" + "\n"
+            + r"^http://(registry\.npmjs\.org)(:[0-9]+)?([/?].*)?$" + "\n",
+        )
 
     def test_first_start_creates_host_seeds_from_repo(self):
         r = self.run_seed("work")

@@ -33,9 +33,9 @@ allowlist = [
   startup.
 - A host-only entry allows every TCP port. Add `:port` before `$` for one port.
   Matching is case-insensitive for the host and, when present, the port.
-- The proxy accepts only `CONNECT`. Normal-form plain HTTP is denied; plaintext
-  HTTP can still run inside a `CONNECT` tunnel. TLS-inspection certificates are
-  not handled.
+- The proxy accepts `CONNECT` and plain HTTP for allowlisted destinations.
+  Plain HTTP is forwarded unencrypted, so use HTTPS for sensitive traffic.
+  TLS-inspection certificates are not handled.
 - `allowlist` is ignored when `network = "open"`.
 - The policy is read from the folder's copy on every start.
 

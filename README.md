@@ -95,9 +95,9 @@ OpenCode 2.5.0 sends no telemetry by default; leave
 - The container is read-only, drops all capabilities and cannot gain privileges.
 - Only the folder, a per-folder `home` and `/tmp` are writable.
 - **Network is the only hard boundary, and only when `network = "isolated"`.**
-  The agent reaches only the folder's proxy; the proxy accepts `CONNECT` to
-  allowlisted `host` or `host:port` pairs. Other folders' containers are
-  unreachable.
+  The agent reaches only the folder's proxy; the proxy accepts `CONNECT` and
+  plain HTTP to allowlisted `host` or `host:port` pairs. Other folders'
+  containers are unreachable.
 - Seeds with `network = "open"` have full network access.
 - `managed.json` rules are guardrails, not a boundary. The work seed also
   blocks pairing and remote tunnels and disables web fetch and search.

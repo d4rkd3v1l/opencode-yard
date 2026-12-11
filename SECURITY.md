@@ -22,7 +22,7 @@ The latest release and `main`. Older tags do not get fixes.
 ## In scope
 
 `ocy` promises one hard boundary: when `network = "isolated"`, the agent can
-reach only allowlisted host:port pairs, through a `CONNECT` tunnel. A host-only
+reach only allowlisted host:port pairs, through the folder's proxy. A host-only
 entry allows every TCP port; `host:port` allows only that port. Reports that
 break that promise are the most useful:
 
@@ -43,6 +43,6 @@ These are known limits, described in the README:
 - Variables from `~/.config/ocy/env` are available inside the container. The
   agent can read them, and a same-user `podman inspect` can show them. The file
   itself is not mounted.
-- The proxy only accepts `CONNECT`; a plain HTTP request sent in normal proxy
-  form is denied. Plaintext HTTP can still be sent inside a `CONNECT` tunnel.
+- The proxy accepts `CONNECT` and plain HTTP for allowlisted destinations.
+  Plain HTTP is forwarded unencrypted.
 - Corporate TLS-inspection certificates are not handled.
