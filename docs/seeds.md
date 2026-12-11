@@ -21,6 +21,8 @@ network = "isolated"     # "open" or "isolated"
 dns = ""                 # optional, isolated only, one IP
 allowlist = [
   '^registry\.npmjs\.org$',          # any TCP port
+  '^pypi\.org$',                     # uvx and pip packages
+  '^files\.pythonhosted\.org$',      # PyPI package downloads
   # '^llm\.example\.internal:8080$', # only port 8080
 ]
 ```
@@ -41,7 +43,13 @@ allowlist = [
 
 Plugins listed in `opencode.jsonc` install from npm on first run, so keep
 `registry.npmjs.org` in the allowlist of seeds with `network = "isolated"` that
-use plugins.
+use plugins. The same applies to MCP servers and tools installed at runtime
+(`uvx`, `npx`, `uv tool install`): allow `pypi.org` and
+`files.pythonhosted.org` for Python and `registry.npmjs.org` for npm.
+
+Downloads and installed tools live in the folder's home (`/root`), so they
+survive restarts but are not shared between folders. The image filesystem is
+read-only; use `uvx`/`uv tool` or `pip install --user`.
 
 The work seed disables web fetch and search. That is a policy, not the boundary;
 the allowlist and the proxy are what limit where the agent can reach.

@@ -3,7 +3,9 @@ network = "isolated"
 # Used only when isolated. Optional DNS server for the proxy, one IP address. Empty uses the host resolver.
 dns = ""
 allowlist = [
-  '^registry\.npmjs\.org$',   # plugins listed in opencode.jsonc; any TCP port
+  '^registry\.npmjs\.org$',     # plugins and npm MCP servers; any TCP port
+  '^pypi\.org$',                # uvx and pip packages
+  '^files\.pythonhosted\.org$', # PyPI package downloads
   # Add your company provider host here, e.g. '^llm\.example\.internal$'
   # Append :port to allow only that port, e.g. '^llm\.example\.internal:8080$'
 ]

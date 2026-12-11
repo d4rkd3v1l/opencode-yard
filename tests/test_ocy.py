@@ -494,11 +494,10 @@ class Podman(unittest.TestCase):
         self.assertTrue((self.folder() / "home/.config/opencode/opencode.json").exists())
         self.assertTrue((self.folder() / "home/.config/opencode/cli.json").exists())
         self.assertTrue((self.folder() / "managed.json").exists())
-        self.assertEqual(
-            (self.folder() / "allowlist").read_text(),
-            r"^(registry\.npmjs\.org)(:[0-9]+)?$" + "\n"
-            + r"^http://(registry\.npmjs\.org)(:[0-9]+)?([/?].*)?$" + "\n",
-        )
+        allowlist = (self.folder() / "allowlist").read_text()
+        for host in ("registry\\.npmjs\\.org", "pypi\\.org", "files\\.pythonhosted\\.org"):
+            self.assertIn(rf"^({host})(:[0-9]+)?$" + "\n", allowlist)
+            self.assertIn(rf"^http://({host})(:[0-9]+)?([/?].*)?$" + "\n", allowlist)
 
     def test_first_start_creates_host_seeds_from_repo(self):
         r = self.run_seed("work")
