@@ -134,6 +134,7 @@ class Logic(unittest.TestCase):
         policy = quiet(ocy.read_policy, path)
         self.assertEqual(policy["network"], "isolated")
         self.assertEqual(policy["allowlist"], ["^registry\\.npmjs\\.org$"])
+        self.assertEqual(policy["forward"], [])
 
     def test_allowlist_host_allows_any_port(self):
         path = Path(HOME) / "ocy.toml"
@@ -159,6 +160,28 @@ class Logic(unittest.TestCase):
         policy = quiet(ocy.read_policy, path)
         self.assertTrue(re.search(policy["filter"][1], "http://example.com:8080/sse"))
         self.assertFalse(re.search(policy["filter"][1], "http://example.com:8081/sse"))
+
+    def test_forward_is_parsed(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text('network = "isolated"\nallowlist = []\nforward = ["9876:host.containers.internal:9876"]\n')
+        policy = quiet(ocy.read_policy, path)
+        self.assertEqual(policy["forward"], [(9876, "host.containers.internal", 9876)])
+
+    def test_invalid_forward_fails_closed(self):
+        path = Path(HOME) / "ocy.toml"
+        bad = [
+            'network = "isolated"\nallowlist = []\nforward = "9876:host:9876"\n',
+            'network = "isolated"\nallowlist = []\nforward = ["9876:host"]\n',
+            'network = "isolated"\nallowlist = []\nforward = ["0:host:9876"]\n',
+            'network = "isolated"\nallowlist = []\nforward = ["9876:host:65536"]\n',
+            'network = "isolated"\nallowlist = []\nforward = ["9876:ho st:9876"]\n',
+            'network = "isolated"\nallowlist = []\nforward = ["9876:host:9876", "9876:other:9876"]\n',
+            'network = "open"\nallowlist = []\nforward = ["9876:host:9876"]\n',
+        ]
+        for text in bad:
+            path.write_text(text)
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                quiet(ocy.read_policy, path)
 
     def test_invalid_allowlist_ports_fail_closed(self):
         path = Path(HOME) / "ocy.toml"
@@ -387,6 +410,29 @@ class Podman(unittest.TestCase):
         self.assertIn("HTTPS_PROXY=http://PROXY_IP:8888", r.stdout)
         self.assertIn("HTTP_PROXY=http://PROXY_IP:8888", r.stdout)
         self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
+
+    def test_forward_wraps_the_entrypoint(self):
+        self.run_seed("work")
+        self.set_policy(
+            'network = "isolated"\n'
+            "allowlist = ['^host\\\\.containers\\\\.internal:9876$']\n"
+            'forward = ["9876:host.containers.internal:9876"]\n'
+        )
+        r = self.run_ocy("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--entrypoint /bin/sh", r.stdout)
+        self.assertIn(
+            "socat TCP-LISTEN:9876,bind=127.0.0.1,fork,reuseaddr "
+            "PROXY:PROXY_IP:host.containers.internal:9876,proxyport=8888",
+            r.stdout,
+        )
+        self.assertIn('exec "$0"', r.stdout)
+
+    def test_seed_without_forward_keeps_the_opencode_entrypoint(self):
+        r = self.run_seed("home", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--entrypoint /usr/local/bin/opencode", r.stdout)
+        self.assertNotIn("socat", r.stdout)
 
     def test_agent_mounts_only_workspace_home_and_managed(self):
         r = self.run_seed("home", "--dry-run")

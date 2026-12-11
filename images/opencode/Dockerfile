@@ -5,5 +5,6 @@ RUN apk add --no-cache \
     git curl \
     python3 py3-pip uv \
     nodejs npm \
-    jq ripgrep fd openssl bash
+    jq ripgrep fd openssl bash \
+    socat
 ENV PATH="/root/.local/bin:$PATH"

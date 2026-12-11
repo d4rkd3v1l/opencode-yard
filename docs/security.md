@@ -22,6 +22,10 @@ summary in the README.
 - The proxy accepts `CONNECT` and plain HTTP to allowlisted host:port pairs. A
   host-only entry allows every TCP port; `host:port` allows only that port.
   Plain HTTP to an allowlisted destination is forwarded unencrypted.
+- `forward` adds a `socat` listener on the container's `127.0.0.1` for one
+  allowlisted target. It lets that target see `Host: 127.0.0.1`, which some
+  tools require. It grants nothing the allowlist did not already allow, but it
+  does put another process in the container.
 - Seeds with `network = "open"` have full network access; anything in the folder
   can leave.
 - Corporate TLS-inspection certificates are not handled.

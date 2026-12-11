@@ -25,6 +25,9 @@ allowlist = [
   '^files\.pythonhosted\.org$',      # PyPI package downloads
   # '^llm\.example\.internal:8080$', # only port 8080
 ]
+# Optional: publish an allowlisted target on the container's loopback, for
+# clients that only accept Host localhost/127.0.0.1 (Burp MCP, for example).
+# forward = ["9876:host.containers.internal:9876"]
 ```
 
 - `network` and `allowlist` are required. `dns` is optional.
@@ -40,6 +43,15 @@ allowlist = [
   TLS-inspection certificates are not handled.
 - `allowlist` is ignored when `network = "open"`.
 - The policy is read from the folder's copy on every start.
+- `forward` is optional and needs `network = "isolated"`. Each entry
+  `listenport:targethost:targetport` starts a `socat` listener on the
+  container's `127.0.0.1` and connects through the proxy to the target, so the
+  target sees `Host: 127.0.0.1:listenport`. The target still has to be in
+  `allowlist`; `forward` opens nothing new. Use one listen port per entry.
+- `forward` only changes the name the target sees. Use
+  `host.containers.internal` for a service on the host, if Podman offers it.
+- The proxy drops connections idle for 10 minutes (`Timeout 600`). A
+  long-lived stream such as MCP SSE may need to reconnect.
 
 Plugins listed in `opencode.jsonc` install from npm on first run, so keep
 `registry.npmjs.org` in the allowlist of seeds with `network = "isolated"` that

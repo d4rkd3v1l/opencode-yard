@@ -245,6 +245,17 @@ def filter_lines(allowlist, path="<policy>"):
     return lines
 
 
+def forward_parts(entry, path):
+    match = re.fullmatch(r"(\d{1,5}):([A-Za-z0-9][A-Za-z0-9._-]*):(\d{1,5})", entry)
+    if not match:
+        die(f"{path}: forward entry {entry!r} must be 'listenport:targethost:targetport'.")
+    listen, host, target = int(match[1]), match[2], int(match[3])
+    for port in (listen, target):
+        if not 1 <= port <= 65535:
+            die(f"{path}: forward entry {entry!r} has a port outside 1-65535.")
+    return listen, host, target
+
+
 def read_policy(path):
     try:
         policy = tomllib.loads(path.read_text())
@@ -267,6 +278,14 @@ def read_policy(path):
     dns = policy.get("dns", "")
     if not isinstance(dns, str) or (dns and not valid_ip(dns)):
         die(f"{path}: dns must be an IP address or an empty string.")
+    forward = policy.get("forward", [])
+    if not isinstance(forward, list) or not all(isinstance(f, str) and f for f in forward):
+        die(f"{path}: forward must be a list of 'listenport:targethost:targetport' strings.")
+    policy["forward"] = [forward_parts(f, path) for f in forward]
+    if len({f[0] for f in policy["forward"]}) != len(policy["forward"]):
+        die(f"{path}: forward listen ports must be unique.")
+    if policy["forward"] and policy["network"] != "isolated":
+        die(f'{path}: forward needs network = "isolated".')
     return policy
 
 
@@ -452,7 +471,19 @@ def env_file_args():
     return ["--env-file", str(ENV_FILE)]
 
 
-def agent_command(cwd, slug, name, seed_name, net):
+def agent_command(cwd, slug, name, seed_name, net, forward=(), proxy_ip=None):
+    entry = ["--entrypoint", "/usr/local/bin/opencode"]
+    tail = [opencode_image()]
+    if forward:
+        # Each forward binds a loopback port the agent's NO_PROXY sends straight to
+        # socat; socat reaches the allowlisted target through the proxy.
+        script = "".join(
+            f"socat TCP-LISTEN:{listen},bind=127.0.0.1,fork,reuseaddr "
+            f"PROXY:{proxy_ip}:{host}:{port},proxyport={PROXY_PORT} & "
+            for listen, host, port in forward
+        )
+        entry = ["--entrypoint", "/bin/sh"]
+        tail = [opencode_image(), "-c", script + 'exec "$0"', "/usr/local/bin/opencode"]
     return [
         "podman", "run", "--rm", "--init", "--name", name, *tty_flags(),
         "--read-only",
@@ -466,8 +497,8 @@ def agent_command(cwd, slug, name, seed_name, net):
         *net,
         "-v", f"{folder_dir(slug) / 'home'}:/root:z",
         "-v", f"{folder_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
-        "--entrypoint", "/usr/local/bin/opencode",
-        opencode_image(),
+        *entry,
+        *tail,
     ]
 
 
@@ -544,13 +575,13 @@ def main():
     info(f"Seed: {seed.name} - network: {policy['network']}.")
 
     if args.dry_run:
-        print(shlex.join(agent_command(cwd, slug, name, seed.name, network_args(slug, isolated, "PROXY_IP"))))
+        print(shlex.join(agent_command(cwd, slug, name, seed.name, network_args(slug, isolated, "PROXY_IP"), policy["forward"], "PROXY_IP")))
         return
     if not isolated:
-        sys.exit(run(agent_command(cwd, slug, name, seed.name, [])))
+        sys.exit(run(agent_command(cwd, slug, name, seed.name, [], policy["forward"])))
     try:
         proxy_ip = start_isolation(slug, policy)
-        rc = run(agent_command(cwd, slug, name, seed.name, network_args(slug, True, proxy_ip)))
+        rc = run(agent_command(cwd, slug, name, seed.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip))
     finally:
         remove_isolation(slug)
     sys.exit(rc)

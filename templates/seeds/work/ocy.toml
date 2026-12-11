@@ -8,4 +8,10 @@ allowlist = [
   '^files\.pythonhosted\.org$', # PyPI package downloads
   # Add your company provider host here, e.g. '^llm\.example\.internal$'
   # Append :port to allow only that port, e.g. '^llm\.example\.internal:8080$'
+  # '^host\.containers\.internal:9876$', # Burp MCP, used with forward below
 ]
+# Optional loopback aliases for allowlisted targets, e.g. a tool that only
+# accepts Host 127.0.0.1. The target host:port still has to be in allowlist.
+# shortcut: remove the example below when danielgallen/mcp-server#130 (configurable
+# allowed hosts) ships; Burp MCP only accepts Host 127.0.0.1/localhost.
+# forward = ["9876:host.containers.internal:9876"]
