@@ -107,7 +107,7 @@ Downloads and installed tools live in the folder's home (`/root`), so they
 survive restarts but are not shared between folders. The image filesystem is
 read-only; use `uvx`/`uv tool` or `pip install --user`.
 
-The work template disables web fetch and search. That is a policy, not the
+The isolated template disables web fetch and search. That is a policy, not the
 boundary; the allowlist and the proxy are what limit where the agent can reach.
 
 ## Updating

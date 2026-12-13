@@ -48,7 +48,7 @@ summary in the README.
 `git clean`, and cannot be edited by the agent. These are patterns, not a
 boundary: a creative command can get past them.
 
-The work preset also disables web fetch and search and denies
+The isolated preset also disables web fetch and search and denies
 `experimental.server.pair`, so OpenCode cannot pair devices or start its remote
 tunnel. Network isolation remains the boundary; these settings only remove
 features. Tool denies are best-effort: shell can still reach allowlisted hosts.

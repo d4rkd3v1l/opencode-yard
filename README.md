@@ -30,8 +30,7 @@ ocy --dry-run          # print the container command only
 ```
 
 One session runs per folder. If `ocy` finds an existing container, a session is
-still running or a killed one left it behind; `ocy kill` removes it. Snapshots
-need a git repository; commit or back up before large runs.
+still running or a killed one left it behind; `ocy kill` removes it.
 
 ## Presets
 
@@ -40,8 +39,8 @@ your **preset** on the host, and the **project settings** in each folder. The
 first run asks for a preset and copies it into the folder once. Later edits to
 a preset reach a project only through `ocy settings reset`.
 
-- **home**: open network, for private projects.
-- **work**: isolated network, only allowlisted hosts, no web fetch or search.
+- **open**: open network, for private projects.
+- **isolated**: isolated network, only allowlisted hosts, no web fetch or search.
 
 | File | Purpose | In the folder |
 | --- | --- | --- |
@@ -103,7 +102,7 @@ OpenCode 2.5.0 sends no telemetry by default; leave
   plain HTTP to allowlisted `host` or `host:port` pairs. Other folders'
   containers are unreachable.
 - Projects with `network = "open"` have full network access.
-- `managed.json` rules are guardrails, not a boundary. The work preset also
+- `managed.json` rules are guardrails, not a boundary. The isolated preset also
   blocks pairing and remote tunnels and disables web fetch and search.
 - The agent can read anything in the folder, including `.env` files and tokens
   in `.git/config`, and can read the env-file variables.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### Breaking
 
@@ -12,6 +12,8 @@
 - The agent's environment variable is `OCY_PRESET` (was `OCY_SEED`).
 - Project settings are copied only when none of the four files exists. A deleted
   file is no longer restored on start; run `ocy settings reset` to restore it.
+- The shipped presets are renamed: `home` is now `open` and `work` is now
+  `isolated`, matching the `network` setting they use.
 
 Migrating:
 
@@ -19,6 +21,9 @@ Migrating:
 - Rename each `~/.local/share/ocy/<slug>.seed` to `.preset`, or run
   `ocy preset set <name>` in that folder again.
 - Update scripts and shell aliases that call `ocy seed` or `ocy config`.
+- Existing `home` and `work` presets in `~/.config/ocy/presets/` keep working. New
+  `open` and `isolated` presets are created from the templates; run
+  `ocy preset set open` or `ocy preset set isolated` to switch a folder over.
 
 ### Added
 
