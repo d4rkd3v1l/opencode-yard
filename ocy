@@ -4,17 +4,19 @@
   ocy                  OpenCode TUI in $PWD, mounted at /workspace (rw)
   ocy shell            sh inside this folder's running session
   ocy kill             remove this folder's container, proxy and network, running or stale
-  ocy seed show|list|set <name>|path
-  ocy config path|diff|reset
+  ocy preset show|list|set <name>|path|diff <name>|reset <name>
+  ocy settings path|diff|reset
   ocy --dry-run ...    print the container command instead of running it (plain ocy only)
   ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
 
+Layers: template (shipped) -> preset (yours, on the host) -> project settings (per folder).
+
 Paths:
-  templates/seeds/<name>/                   shipped seeds, copied to the host once if missing
-  ~/.config/ocy/seeds/<name>/               your seeds: opencode.jsonc, cli.json, ocy.toml, managed.json
+  templates/<name>/                         shipped templates, copied to presets when missing
+  ~/.config/ocy/presets/<name>/             your presets: opencode.jsonc, cli.json, ocy.toml, managed.json
   ~/.config/ocy/env                         variables for the agent (Podman env-file)
-  ~/.local/share/ocy/<name>-<hash>/         this folder's copy: home (mounted at /root), ocy.toml, managed.json
-  ~/.local/share/ocy/<name>-<hash>.seed     the seed chosen for this folder
+  ~/.local/share/ocy/<name>-<hash>/         this folder's project settings: home (mounted at /root), ocy.toml, managed.json
+  ~/.local/share/ocy/<name>-<hash>.preset   the preset chosen for this folder
 
 Colours are used on a terminal; set NO_COLOR to turn them off.
 """
@@ -40,7 +42,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent
 IMAGES = ROOT / "images"
-SHIPPED_SEEDS = ROOT / "templates" / "seeds"
+TEMPLATES = ROOT / "templates"
 
 OPENCODE_VERSION = "2.5.0"
 OPENCODE_DIGEST = "sha256:4d08817c271938d26ddfdc7cf8fd59e5b8b4bc02819e9107caf23215e25cf5a8"
@@ -49,14 +51,14 @@ PROXY_IMAGE = "ocy-tinyproxy"
 PROXY_PORT = 8888
 
 CONFIG_ROOT = Path.home() / ".config" / "ocy"
-SEED_ROOT = CONFIG_ROOT / "seeds"
+PRESET_ROOT = CONFIG_ROOT / "presets"
 ENV_FILE = CONFIG_ROOT / "env"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocy"
 
 NETWORKS = ("open", "isolated")
 
-# seed file -> its place in a folder's copy, relative to the folder
-SEED_FILES = {
+# preset file -> its place in the project settings, relative to the folder
+PRESET_FILES = {
     "opencode.jsonc": "home/.config/opencode/opencode.json",
     "cli.json": "home/.config/opencode/cli.json",
     "ocy.toml": "ocy.toml",
@@ -96,17 +98,19 @@ def parse(argv):
     sub = p.add_subparsers(dest="command")
     sub.add_parser("shell", help="open sh inside this folder's running session")
     sub.add_parser("kill", help="remove this folder's container, proxy and network, running or stale")
-    seed = sub.add_parser("seed", help="show, list, set or locate this folder's seed")
-    seed_sub = seed.add_subparsers(dest="action")
-    seed_sub.add_parser("show", help="print this folder's seed (default)")
-    seed_sub.add_parser("list", help="list the seeds")
-    seed_sub.add_parser("path", help="print the seed directory for this folder")
-    seed_sub.add_parser("set", help="choose the seed for this folder").add_argument("name")
-    cfg = sub.add_parser("config", help="this folder's OpenCode config copy")
-    cfg_sub = cfg.add_subparsers(dest="action", required=True)
-    cfg_sub.add_parser("path", help="print where this folder's opencode.json lives")
-    cfg_sub.add_parser("diff", help="show what reset would change")
-    cfg_sub.add_parser("reset", help="copy the seed back over this folder's files (asks first)")
+    preset = sub.add_parser("preset", help="show, list, set, compare or reset presets")
+    preset_sub = preset.add_subparsers(dest="action")
+    preset_sub.add_parser("show", help="print this folder's preset (default)")
+    preset_sub.add_parser("list", help="list the presets")
+    preset_sub.add_parser("path", help="print the preset directory for this folder")
+    preset_sub.add_parser("set", help="choose the preset for this folder").add_argument("name")
+    preset_sub.add_parser("diff", help="show how a preset differs from its template").add_argument("name")
+    preset_sub.add_parser("reset", help="copy a preset back from its template (asks first)").add_argument("name")
+    settings = sub.add_parser("settings", help="this folder's project settings")
+    settings_sub = settings.add_subparsers(dest="action", required=True)
+    settings_sub.add_parser("path", help="print where this folder's opencode.json lives")
+    settings_sub.add_parser("diff", help="show what reset would change")
+    settings_sub.add_parser("reset", help="copy the preset back over this folder's settings (asks first)")
     return p.parse_args(argv)
 
 
@@ -135,16 +139,16 @@ def project_slug(cwd):
     return f"{name}-{hashlib.sha256(str(cwd).encode()).hexdigest()[:8]}"
 
 
-def folder_dir(slug):
+def settings_dir(slug):
     return STATE_ROOT / slug
 
 
-def project_config(slug):
-    return folder_dir(slug) / "home" / ".config" / "opencode" / "opencode.json"
+def settings_opencode_json(slug):
+    return settings_dir(slug) / "home" / ".config" / "opencode" / "opencode.json"
 
 
-def seed_file(slug):
-    return STATE_ROOT / f"{slug}.seed"
+def preset_file(slug):
+    return STATE_ROOT / f"{slug}.preset"
 
 
 def project_lock(slug):
@@ -166,47 +170,48 @@ def proxy_name(slug):
     return f"ocy-{slug}-proxy"
 
 
-def read_seed(slug):
-    f = seed_file(slug)
+def read_preset(slug):
+    f = preset_file(slug)
     return f.read_text().strip() if f.exists() else None
 
 
-def save_seed(slug, name):
+def save_preset(slug, name):
     STATE_ROOT.mkdir(parents=True, exist_ok=True)
-    seed_file(slug).write_text(name + "\n")
+    preset_file(slug).write_text(name + "\n")
 
 
-def saved_seed(slug):
-    name = read_seed(slug)
+def saved_preset(slug):
+    name = read_preset(slug)
     if not name:
-        die("No seed set for this folder. Run 'ocy seed set <name>'.")
+        die("No preset set for this folder. Run 'ocy preset set <name>'.")
     return name
 
 
-def ensure_shipped_seeds():
-    SEED_ROOT.mkdir(parents=True, exist_ok=True)
-    for shipped in sorted(SHIPPED_SEEDS.iterdir()):
-        target = SEED_ROOT / shipped.name
+def ensure_presets():
+    # a preset is created from its template only when its directory does not exist yet
+    PRESET_ROOT.mkdir(parents=True, exist_ok=True)
+    for template in sorted(TEMPLATES.iterdir()):
+        target = PRESET_ROOT / template.name
         if not target.exists():
-            shutil.copytree(shipped, target)
-            info(f"Created seed {target} from the repo.")
+            shutil.copytree(template, target)
+            info(f"Created preset {target} from template {template.name}.")
 
 
-def seed_names():
-    host = [p.name for p in SEED_ROOT.iterdir() if p.is_dir()] if SEED_ROOT.exists() else []
-    return sorted(set(host) | {p.name for p in SHIPPED_SEEDS.iterdir() if p.is_dir()})
+def preset_names():
+    host = [p.name for p in PRESET_ROOT.iterdir() if p.is_dir()] if PRESET_ROOT.exists() else []
+    return sorted(set(host) | {p.name for p in TEMPLATES.iterdir() if p.is_dir()})
 
 
-def check_seed(name):
-    if name not in seed_names():
-        die(f"Unknown seed {name}. Choose one of: {', '.join(seed_names())}.")
-    seed = SEED_ROOT / name
-    if not seed.is_dir():
-        seed = SHIPPED_SEEDS / name
-    missing = [f for f in SEED_FILES if not (seed / f).is_file()]
+def check_preset(name):
+    if name not in preset_names():
+        die(f"Unknown preset {name}. Choose one of: {', '.join(preset_names())}.")
+    preset = PRESET_ROOT / name
+    if not preset.is_dir():
+        preset = TEMPLATES / name
+    missing = [f for f in PRESET_FILES if not (preset / f).is_file()]
     if missing:
-        die(f"Seed {name} is missing {', '.join(missing)}. Add them to {seed}.")
-    return seed
+        die(f"Preset {name} is missing {', '.join(missing)}. Add them to {preset}.")
+    return preset
 
 
 def valid_ip(text):
@@ -289,72 +294,108 @@ def read_policy(path):
     return policy
 
 
-def resolve_seed(slug, args):
-    saved = read_seed(slug)
-    if saved in seed_names():
+def resolve_preset(slug, args):
+    saved = read_preset(slug)
+    if saved in preset_names():
         return saved
     if args.dry_run or not sys.stdin.isatty():
-        die("No seed set for this folder. Run 'ocy seed set <name>'.")
-    names = seed_names()
-    print("No seed set for this folder. Choose one:", file=sys.stderr)
+        die("No preset set for this folder. Run 'ocy preset set <name>'.")
+    names = preset_names()
+    print("No preset set for this folder. Choose one:", file=sys.stderr)
     for name in names:
         print(f"  {name}", file=sys.stderr)
     choice = ""
     while choice not in names:
-        choice = input("Seed: ").strip()
-    save_seed(slug, choice)
-    info(f"Saved seed {choice} for this folder.")
+        choice = input("Preset: ").strip()
+    save_preset(slug, choice)
+    info(f"Saved preset {choice} for this folder.")
     return choice
 
 
-def seed_command(args, cwd):
+def preset_command(args, cwd):
     slug = project_slug(cwd)
     if args.action == "list":
-        print("\n".join(seed_names()))
+        print("\n".join(preset_names()))
     elif args.action == "set":
-        ensure_shipped_seeds()
-        check_seed(args.name)
-        save_seed(slug, args.name)
-        info(f"Saved seed {args.name} for this folder. Run 'ocy config reset' to apply it to existing files.")
+        ensure_presets()
+        check_preset(args.name)
+        save_preset(slug, args.name)
+        info(f"Saved preset {args.name} for this folder. Run 'ocy settings reset' to apply it to existing settings.")
     elif args.action == "path":
-        print(check_seed(saved_seed(slug)))
+        print(check_preset(saved_preset(slug)))
+    elif args.action in ("diff", "reset"):
+        preset_sync(args.name, reset=args.action == "reset")
     else:
-        print(read_seed(slug) or "No seed set for this folder.")
+        print(read_preset(slug) or "No preset set for this folder.")
 
 
-def seed_into_folder(slug, seed, overwrite=False):
-    folder = folder_dir(slug)
-    for name, rel in SEED_FILES.items():
+def preset_changes(name):
+    diffs = [file_diff(PRESET_ROOT / name / f, TEMPLATES / name / f) for f in PRESET_FILES]
+    return [d for d in diffs if d]
+
+
+def preset_sync(name, reset):
+    template = TEMPLATES / name
+    if not template.is_dir():
+        die(f"No template named {name} to compare with. Templates: {', '.join(sorted(p.name for p in TEMPLATES.iterdir() if p.is_dir()))}.")
+    changes = preset_changes(name)
+    if not changes:
+        info(f"Preset {name} matches its template.")
+        return
+    for lines in changes:
+        print("\n".join(lines))
+    if not reset:
+        return
+    try:
+        answer = input(f"Reset preset {name} to its template? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer != "y":
+        info("Cancelled.")
+        return
+    (PRESET_ROOT / name).mkdir(parents=True, exist_ok=True)
+    for f in PRESET_FILES:
+        shutil.copyfile(template / f, PRESET_ROOT / name / f)
+    info(f"Preset {name} reset to its template.")
+
+
+def copy_preset(slug, preset, overwrite=False):
+    folder = settings_dir(slug)
+    # first use only: copy all files when none exists yet; a single missing file is not restored
+    if not overwrite and any((folder / rel).exists() for rel in PRESET_FILES.values()):
+        return folder
+    for name, rel in PRESET_FILES.items():
         target = folder / rel
-        if overwrite or not target.exists():
-            # the agent can write in the folder's home, so refuse symlinks out of the folder
-            if target.is_symlink() or not target.resolve().is_relative_to(folder.resolve()):
-                die(f"Refusing to write {target}: it is a symlink or points outside {folder}.")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(seed / name, target)
+        # the agent can write in the folder's home, so refuse symlinks out of the folder
+        if target.is_symlink() or not target.resolve().is_relative_to(folder.resolve()):
+            die(f"Refusing to write {target}: it is a symlink or points outside {folder}.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(preset / name, target)
     return folder
 
 
-def copy_changes(slug, seed):
-    changes = []
-    for name, rel in SEED_FILES.items():
-        target = folder_dir(slug) / rel
-        current = target.read_text().splitlines() if target.exists() else []
-        wanted = (seed / name).read_text().splitlines()
-        if current != wanted:
-            changes.append(list(difflib.unified_diff(current, wanted, fromfile=str(target), tofile=str(seed / name), lineterm="")))
-    return changes
+def file_diff(current, wanted):
+    current_lines = current.read_text().splitlines() if current.exists() else []
+    wanted_lines = wanted.read_text().splitlines()
+    if current_lines == wanted_lines:
+        return []
+    return list(difflib.unified_diff(current_lines, wanted_lines, fromfile=str(current), tofile=str(wanted), lineterm=""))
 
 
-def config_command(args, cwd):
+def settings_changes(slug, preset):
+    diffs = [file_diff(settings_dir(slug) / rel, preset / name) for name, rel in PRESET_FILES.items()]
+    return [d for d in diffs if d]
+
+
+def settings_command(args, cwd):
     slug = project_slug(cwd)
     if args.action == "path":
-        print(project_config(slug))
+        print(settings_opencode_json(slug))
         return
-    seed = check_seed(saved_seed(slug))
-    changes = copy_changes(slug, seed)
+    preset = check_preset(saved_preset(slug))
+    changes = settings_changes(slug, preset)
     if not changes:
-        info("Config matches the seed.")
+        info("Project settings match the preset.")
         return
     for lines in changes:
         print("\n".join(lines))
@@ -363,14 +404,14 @@ def config_command(args, cwd):
     if shutil.which("podman") and container_running(isolation_name(slug)):
         die("A session is running in this folder. Run 'ocy kill' first.")
     try:
-        answer = input(f"Reset this folder's config to seed {seed.name}? [y/N] ").strip().lower()
+        answer = input(f"Reset this folder's project settings to preset {preset.name}? [y/N] ").strip().lower()
     except EOFError:
         answer = ""
     if answer != "y":
         info("Cancelled.")
         return
-    seed_into_folder(slug, seed, overwrite=True)
-    info("Config reset to the seed.")
+    copy_preset(slug, preset, overwrite=True)
+    info("Project settings reset to the preset.")
 
 
 def container_running(name):
@@ -422,7 +463,7 @@ def remove_isolation(slug):
 def start_isolation(slug, policy):
     net, proxy = isolation_name(slug), proxy_name(slug)
     remove_isolation(slug)
-    allowlist = folder_dir(slug) / "allowlist"
+    allowlist = settings_dir(slug) / "allowlist"
     allowlist.write_text("\n".join(policy["filter"]) + "\n")
     if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", net]).returncode != 0:
         die(f"Could not create internal network {net}.")
@@ -471,7 +512,7 @@ def env_file_args():
     return ["--env-file", str(ENV_FILE)]
 
 
-def agent_command(cwd, slug, name, seed_name, net, forward=(), proxy_ip=None):
+def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None):
     entry = ["--entrypoint", "/usr/local/bin/opencode"]
     tail = [opencode_image()]
     if forward:
@@ -492,11 +533,11 @@ def agent_command(cwd, slug, name, seed_name, net, forward=(), proxy_ip=None):
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
         "-v", f"{cwd}:/workspace:z",
         "-w", "/workspace",
-        "-e", f"OCY_SEED={seed_name}",
+        "-e", f"OCY_PRESET={preset_name}",
         *env_file_args(),
         *net,
-        "-v", f"{folder_dir(slug) / 'home'}:/root:z",
-        "-v", f"{folder_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
+        "-v", f"{settings_dir(slug) / 'home'}:/root:z",
+        "-v", f"{settings_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         *entry,
         *tail,
     ]
@@ -529,7 +570,7 @@ def kill_command(name, slug):
 def shell_container(name, slug):
     if not container_running(name):
         die("No session running in this folder. Start one with 'ocy'.")
-    os.execvp("podman", ["podman", "exec", *tty_flags(), "-e", f"PS1=(ocy:{read_seed(slug)}) \\w # ", name, "sh"])
+    os.execvp("podman", ["podman", "exec", *tty_flags(), "-e", f"PS1=(ocy:{read_preset(slug)}) \\w # ", name, "sh"])
 
 
 def main():
@@ -538,11 +579,11 @@ def main():
 
     if args.dry_run and args.command:
         die("--dry-run only works with plain ocy.")
-    if args.command == "seed":
-        seed_command(args, cwd)
+    if args.command == "preset":
+        preset_command(args, cwd)
         return
-    if args.command == "config":
-        config_command(args, cwd)
+    if args.command == "settings":
+        settings_command(args, cwd)
         return
 
     require_podman()
@@ -560,28 +601,28 @@ def main():
         lock = project_lock(slug)  # held until exit, so two starts in one folder cannot race
         if subprocess.run(["podman", "container", "exists", name]).returncode == 0:
             die("A container for this folder already exists. Either a session is still running, or a killed one left it behind. Run 'ocy kill' to remove it.")
-        ensure_shipped_seeds()
-    seed = check_seed(resolve_seed(slug, args))
+        ensure_presets()
+    preset = check_preset(resolve_preset(slug, args))
     if args.dry_run:
-        policy_path = folder_dir(slug) / "ocy.toml"
-        policy = read_policy(policy_path if policy_path.exists() else seed / "ocy.toml")
+        policy_path = settings_dir(slug) / "ocy.toml"
+        policy = read_policy(policy_path if policy_path.exists() else preset / "ocy.toml")
     else:
-        seed_into_folder(slug, seed)
-        policy = read_policy(folder_dir(slug) / "ocy.toml")
-        if read_policy(seed / "ocy.toml")["network"] != policy["network"]:
-            warn(f"This folder's copy uses {policy['network']}, but seed {seed.name} does not. Run 'ocy config diff'.")
+        copy_preset(slug, preset)
+        policy = read_policy(settings_dir(slug) / "ocy.toml")
+        if read_policy(preset / "ocy.toml")["network"] != policy["network"]:
+            warn(f"Project settings use network {policy['network']}, but preset {preset.name} does not. Run 'ocy settings diff'.")
         ensure_image()
     isolated = policy["network"] == "isolated"
-    info(f"Seed: {seed.name} - network: {policy['network']}.")
+    info(f"Preset: {preset.name} - network: {policy['network']}.")
 
     if args.dry_run:
-        print(shlex.join(agent_command(cwd, slug, name, seed.name, network_args(slug, isolated, "PROXY_IP"), policy["forward"], "PROXY_IP")))
+        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, isolated, "PROXY_IP"), policy["forward"], "PROXY_IP")))
         return
     if not isolated:
-        sys.exit(run(agent_command(cwd, slug, name, seed.name, [], policy["forward"])))
+        sys.exit(run(agent_command(cwd, slug, name, preset.name, [], policy["forward"])))
     try:
         proxy_ip = start_isolation(slug, policy)
-        rc = run(agent_command(cwd, slug, name, seed.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip))
+        rc = run(agent_command(cwd, slug, name, preset.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip))
     finally:
         remove_isolation(slug)
     sys.exit(rc)

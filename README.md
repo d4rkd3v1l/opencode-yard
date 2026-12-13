@@ -1,7 +1,7 @@
 # opencode-yard
 
 Run OpenCode in a container, scoped to the current folder. A light enclosure,
-not a jail: the folder is the yard, and only the network of a seed with
+not a jail: the folder is the yard, and only a network set to
 `network = "isolated"` is a hard boundary.
 
 Early-stage software. Much of the code was written with AI assistance and
@@ -33,11 +33,12 @@ One session runs per folder. If `ocy` finds an existing container, a session is
 still running or a killed one left it behind; `ocy kill` removes it. Snapshots
 need a git repository; commit or back up before large runs.
 
-## Seeds
+## Presets
 
-A seed is the OpenCode config, CLI preferences, network policy and guardrails
-for a folder. The first run asks for one, then copies it into the folder once.
-Later edits to the seed do not reach existing folders.
+A project's config comes in three layers: the **template** shipped in the repo,
+your **preset** on the host, and the **project settings** in each folder. The
+first run asks for a preset and copies it into the folder once. Later edits to
+a preset reach a project only through `ocy settings reset`.
 
 - **home**: open network, for private projects.
 - **work**: isolated network, only allowlisted hosts, no web fetch or search.
@@ -50,13 +51,16 @@ Later edits to the seed do not reach existing folders.
 | `managed.json` | Read-only guardrails | `/etc/opencode/opencode.json` |
 
 ```sh
-ocy seed show
-ocy seed list
-ocy seed set <name>
-ocy seed path
+ocy preset list
+ocy preset set <name>
+ocy preset diff <name>
+ocy preset reset <name>
+ocy settings diff
+ocy settings reset
 ```
 
-See [docs/seeds.md](docs/seeds.md) for `ocy.toml`, plugins and updating seeds.
+See [docs/presets.md](docs/presets.md) for the three layers, `ocy.toml`, plugins
+and updating.
 
 ## Environment file
 
@@ -75,14 +79,14 @@ chmod 600 ~/.config/ocy/env
 
 The file is passed with `--env-file`, so values are literal: no quotes, no
 `export`, no inline comments. A line with just `NAME` reads your shell. A
-missing file means no extra variables. `ocy`'s `OCY_SEED`, `HTTPS_PROXY` and
+missing file means no extra variables. `ocy`'s `OCY_PRESET`, `HTTPS_PROXY` and
 `NO_PROXY` take precedence. Do not set `HOME` or `PATH`.
 
 Only the path appears in `--dry-run` and the process list, not the values. The
 agent can read the variables inside the container, and a same-user
 `podman inspect` can show them.
 
-The three `OPENCODE_DISABLE_*` lines are safe defaults for every seed: they
+The three `OPENCODE_DISABLE_*` lines are safe defaults for every preset: they
 stop the model catalog fetch, update check and signed-out free-model fallback.
 OpenCode 2.5.0 sends no telemetry by default; leave
 `OTEL_EXPORTER_OTLP_ENDPOINT` unset.
@@ -98,8 +102,8 @@ OpenCode 2.5.0 sends no telemetry by default; leave
   The agent reaches only the folder's proxy; the proxy accepts `CONNECT` and
   plain HTTP to allowlisted `host` or `host:port` pairs. Other folders'
   containers are unreachable.
-- Seeds with `network = "open"` have full network access.
-- `managed.json` rules are guardrails, not a boundary. The work seed also
+- Projects with `network = "open"` have full network access.
+- `managed.json` rules are guardrails, not a boundary. The work preset also
   blocks pairing and remote tunnels and disables web fetch and search.
 - The agent can read anything in the folder, including `.env` files and tokens
   in `.git/config`, and can read the env-file variables.

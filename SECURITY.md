@@ -6,7 +6,7 @@ Please do not open a public issue. Use GitHub's private report:
 
 https://github.com/d4rkd3v1l/opencode-yard/security/advisories/new
 
-Include the seed you used (`home` or `work`), the steps to reproduce, and the
+Include the preset you used (`home` or `work`), the steps to reproduce, and the
 commit or version. I will acknowledge within about a week and fix what I can,
 best effort. Tell me if you want credit when it is published.
 
@@ -37,7 +37,7 @@ These are known limits, described in the README:
 
 - `managed.json` guardrails are patterns, not a boundary; a creative command
   can get past them.
-- The `home` seed has full network access by design.
+- The `home` preset has full network access by design.
 - Anything in the mounted folder is visible to the agent, including secrets in
   `.git/config` or `.env` files.
 - Variables from `~/.config/ocy/env` are available inside the container. The
