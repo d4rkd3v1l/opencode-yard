@@ -1,4 +1,4 @@
-# Templates, presets and project settings
+# Templates, presets and settings
 
 A project's config lives in three layers. Each layer starts as a copy of the one
 above, and then it can diverge.
@@ -10,52 +10,63 @@ above, and then it can diverge.
 │   opencode.jsonc, cli.json   │
 │   ocy.toml, managed.json     │
 ╰──────────────┬───────────────╯
-               ┆ manual: merge changes by hand
+               ┆ created once; refresh with ocy preset diff / reset
                ▼
 ╭──────────────┬───────────────╮
 │ PRESET (your machine)        │
 │ ~/.config/ocy/presets/<name> │
 │   your edits live here       │
 ╰──────────────┬───────────────╯
-               │ first use copies; `ocy settings reset` overwrites
+               ┆ copied once; refresh with ocy settings diff / reset
                ▼
 ╭──────────────┬───────────────╮    ╭──────────────────────────╮
-│ PROJECT SETTINGS             │    │ CONTAINER                │
+│ SETTINGS (project folder)    │    │ CONTAINER                │
 │ ~/.local/share/ocy/<slug>/   │───▶│ /root          ← home/   │
 │   home/.config/opencode/...  │    │ /etc/opencode  ← managed │
 │   ocy.toml, managed.json     │    │ /workspace     ← project │
 ╰──────────────────────────────╯    ╰──────────────────────────╯
 ```
 
-Solid arrows are automatic, the dashed arrow is manual.
+Solid arrows happen automatically. Dashed arrows fill the layer once, when it's
+missing; after that, `diff` shows what changed and `reset` applies the layer
+above.
 
 | Layer | Where | Changed by | Purpose |
 | --- | --- | --- | --- |
-| Template | `templates/<name>/` in the repo | the repo, merged by hand | sane defaults shipped with ocy |
+| Template | `templates/<name>/` in the repo | the repo | sane defaults shipped with ocy |
 | Preset | `~/.config/ocy/presets/<name>/` | you | your starting point, reused across projects |
-| Project settings | `~/.local/share/ocy/<slug>/` | you, per project | what this project runs with |
+| Settings | `~/.local/share/ocy/<slug>/` | you, per project | what this project runs with |
 
-- **Template → preset:** when a preset's directory does not exist, the first use
-  copies the template into it. Later template changes never arrive on their own.
-  Compare with `ocy preset diff <name>`; `ocy preset reset <name>` copies the
-  template over the preset and asks first.
-- **Preset → project settings:** the first start in a folder copies all four
-  files, and only when none of them exists. Later starts copy nothing, so a
-  deleted file stays deleted. `ocy settings reset` overwrites the four files
-  with the preset; it asks first and refuses while a session runs in the folder.
+Both transitions work the same way: compare, then reset.
+
+| Change | Compare | Apply | Notes |
+| --- | --- | --- | --- |
+| Template → preset | `ocy preset diff <name>` | `ocy preset reset <name>` | overwrites preset edits; asks first |
+| Preset → settings | `ocy settings diff` | `ocy settings reset` | overwrites folder edits; asks first; refuses while a session runs |
+
+- **First use copies once.** A preset is created when its directory is missing;
+  settings are copied only when none of the four files exists. A deleted settings
+  file stays deleted until `ocy settings reset`.
 - **`ocy preset set <name>`** records which preset a folder uses. It copies
   nothing; run `ocy settings reset` to apply it to existing settings.
+- **`ocy preset reset`** only changes the preset. Folders already using it pick
+  the change up only through `ocy settings reset`.
 - **Your project** is mounted at `/workspace` and holds no ocy settings.
 - **`--dry-run`** creates nothing on the host.
 
 ```sh
+# template -> preset
 ocy preset list             # templates and presets
+ocy preset show             # this folder's preset
 ocy preset set <name>       # choose the preset for this folder
+ocy preset path             # the preset directory for this folder
 ocy preset diff <name>      # preset vs its template
 ocy preset reset <name>     # copy the template over the preset (asks first)
+
+# preset -> settings
 ocy settings path           # this folder's opencode.json
-ocy settings diff           # project settings vs the preset
-ocy settings reset          # copy the preset over the project settings (asks first)
+ocy settings diff           # settings vs the preset
+ocy settings reset          # copy the preset over the settings (asks first)
 ```
 
 ## ocy.toml
@@ -86,7 +97,7 @@ allowlist = [
   Plain HTTP is forwarded unencrypted, so use HTTPS for sensitive traffic.
   TLS-inspection certificates are not handled.
 - `allowlist` is ignored when `network = "open"`.
-- The policy is read from the folder's project settings on every start.
+- The policy is read from the folder's settings on every start.
 - `forward` is optional and needs `network = "isolated"`. Each entry
   `listenport:targethost:targetport` starts a `socat` listener on the
   container's `127.0.0.1` and connects through the proxy to the target, so the
@@ -112,23 +123,18 @@ boundary; the allowlist and the proxy are what limit where the agent can reach.
 
 ## Updating
 
-Template changes reach a preset only by hand. Compare first:
+Refresh a layer from the one above it the same way: compare, then reset.
+`reset` overwrites the lower layer and asks first.
 
 ```sh
-ocy preset diff <name>     # what the preset differs from its template
+ocy preset diff <name>     # template -> preset
+ocy preset reset <name>
+
+ocy settings diff          # preset -> settings
+ocy settings reset
 ```
 
-Merge what you want into `~/.config/ocy/presets/<name>/`, or run
-`ocy preset reset <name>` to take the template as it is. `reset` replaces your
-edits in that preset, and it asks first.
-
-Then, in each folder that should get the change:
-
-```sh
-ocy settings diff      # review; folder edits show up here too
-ocy settings reset     # overwrites the four files, asks first
-```
-
-`settings reset` overwrites folder edits as well, including `forward`, allowlist
-changes and `opencode.json` edits. Move those into the preset first, or accept
-losing them.
+To keep edits that a reset would replace, apply the changes by hand instead. For
+settings, move the folder's allowlist, `forward` or `opencode.json` edits into
+the preset first; `ocy settings reset` overwrites them and refuses while a
+session runs.
