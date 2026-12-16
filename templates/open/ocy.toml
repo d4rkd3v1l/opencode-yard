@@ -1,4 +1,5 @@
-# Open network: the agent can reach any host. allowlist and dns are ignored.
+# Open network: the agent can reach any host. Without [upstream], allowlist and
+# dns are ignored.
 network = "open"
 dns = ""
 allowlist = []

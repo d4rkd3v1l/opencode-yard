@@ -2,7 +2,7 @@
 
 Run OpenCode in a container, scoped to the current folder. A light enclosure,
 not a jail: the folder is the yard, and only a network set to
-`network = "isolated"` is a hard boundary.
+`network = "isolated"` (or `open` with an `[upstream]`) is a hard boundary.
 
 Early-stage software. Much of the code was written with AI assistance and
 reviewed by hand. Review it before relying on it for sensitive work.
@@ -41,6 +41,8 @@ a preset reach a project only through `ocy settings reset`.
 
 - **open**: open network, for private projects.
 - **isolated**: isolated network, only allowlisted hosts, no web fetch or search.
+- **routed**: forced through an upstream proxy (SOCKS or HTTP), with an optional
+  list of hosts that go direct.
 
 | File | Purpose | In the folder |
 | --- | --- | --- |
@@ -97,11 +99,12 @@ OpenCode 2.5.0 sends no telemetry by default; leave
 
 - The container is read-only, drops all capabilities and cannot gain privileges.
 - Only the folder, a per-folder `home` and `/tmp` are writable.
-- **Network is the only hard boundary, and only when `network = "isolated"`.**
-  The agent reaches only the folder's proxy; the proxy accepts `CONNECT` and
-  plain HTTP to allowlisted `host` or `host:port` pairs. Other folders'
-  containers are unreachable.
-- Projects with `network = "open"` have full network access.
+- **Network is the only hard boundary: `network = "isolated"`, or `network =
+  "open"` with an `[upstream]` set.** The agent reaches only the folder's proxy.
+  In isolated mode the proxy accepts `CONNECT` and plain HTTP to allowlisted
+  `host` or `host:port` pairs. Open with an upstream allows every destination.
+  Other folders' containers are unreachable.
+- Projects with `network = "open"` and no `[upstream]` have full network access.
 - `managed.json` rules are guardrails, not a boundary. The isolated preset also
   blocks pairing and remote tunnels and disables web fetch and search.
 - The agent can read anything in the folder, including `.env` files and tokens

@@ -16,18 +16,33 @@ summary in the README.
 
 ## Network
 
-- Only projects whose settings use `network = "isolated"` have a network boundary. Each gets its
-  own internal network and proxy; the agent reaches nothing else. Other folders'
-  containers are unreachable.
-- The proxy accepts `CONNECT` and plain HTTP to allowlisted host:port pairs. A
-  host-only entry allows every TCP port; `host:port` allows only that port.
-  Plain HTTP to an allowlisted destination is forwarded unencrypted.
+- Projects whose settings use `network = "isolated"` or `network = "open"` with
+  an `[upstream]` have a network boundary. Each gets its own internal network
+  and proxy; the agent reaches nothing else. Other folders' containers are
+  unreachable.
+- In isolated mode the proxy accepts `CONNECT` and plain HTTP to allowlisted
+  host:port pairs. A host-only entry allows every TCP port; `host:port` allows
+  only that port. Plain HTTP to an allowlisted destination is forwarded
+  unencrypted.
+- Without an `[upstream]`, `network = "open"` has no proxy and no boundary. With
+  one, every TCP destination goes through the folder's proxy; `allowlist` is
+  ignored and public destinations leave through the upstream. The agent has no
+  direct route, so tools that ignore `HTTP(S)_PROXY` cannot reach the network.
+- `upstream.no_upstream` sends matching destinations direct from the proxy
+  instead of through the upstream. They still go through the proxy, and in
+  `isolated` mode they must also be in `allowlist`.
+- Upstream credentials live in `ocy.toml`, which is not mounted into the agent.
+  The generated proxy config is mode `0600` and is removed when the session
+  ends and on `ocy kill`. `ocy settings diff` and `ocy preset diff` print the
+  file, so credentials there are visible on your terminal. Upstream
+  `type = "http"` is plaintext to the proxy; a SOCKS upstream over an SSH tunnel
+  is encrypted to the tunnel endpoint. NTLM, Kerberos and `https` upstreams are
+  not supported.
 - `forward` adds a `socat` listener on the container's `127.0.0.1` for one
-  allowlisted target. It lets that target see `Host: 127.0.0.1`, which some
-  tools require. It grants nothing the allowlist did not already allow, but it
-  does put another process in the container.
-- Projects whose settings use `network = "open"` have full network access; anything
-  in the folder can leave.
+  allowed target. It lets that target see `Host: 127.0.0.1`, which some tools
+  require. It grants nothing the proxy config did not already allow, but it does
+  put another process in the container. Hosts used by `forward` are added to
+  `no_upstream` automatically.
 - Corporate TLS-inspection certificates are not handled.
 - The model provider is the outbound connection you intentionally allow.
 
@@ -59,7 +74,12 @@ features. Tool denies are best-effort: shell can still reach allowlisted hosts.
 
 ## Known limits
 
-- A project whose settings use `network = "open"` has no network boundary.
+- A project whose settings use `network = "open"` without an `[upstream]` has no
+  network boundary.
+- Upstreams support HTTP Basic and SOCKS5 user/pass; NTLM, Kerberos and
+  `https://` upstreams are not supported. Plain HTTP to an upstream is
+  unencrypted.
+- An HTTP proxy carries TCP; UDP, ICMP and other non-TCP traffic cannot use it.
 - Guardrails are patterns, not a sandbox. Tool denies are best-effort; shell can
   reach allowlisted hosts.
 - Folder and env-file secrets are readable by the agent.

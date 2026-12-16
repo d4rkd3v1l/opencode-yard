@@ -1,0 +1,15 @@
+# Routed network: all TCP goes through the folder's proxy. Public traffic uses
+# [upstream]; no_upstream stays direct. See docs/presets.md.
+network = "open"
+dns = ""
+allowlist = []
+
+[upstream]
+type = "socks5"                     # http | socks4 | socks5
+host = "host.containers.internal"
+port = 1080
+# user = "..."
+# password = "..."
+no_upstream = [
+  # 'llm.internal.example',          # direct, not through the upstream
+]

@@ -56,6 +56,11 @@ ENV_FILE = CONFIG_ROOT / "env"
 STATE_ROOT = Path.home() / ".local" / "share" / "ocy"
 
 NETWORKS = ("open", "isolated")
+UPSTREAM_TYPES = ("http", "socks4", "socks5")
+UPSTREAM_KEYS = {"type", "host", "port", "user", "password", "no_upstream"}
+
+# tinyproxy site specs: host, .suffix, IP, IP/bits or IP/mask. Not a regex.
+SITE_SPEC = re.compile(r"[A-Za-z0-9._:/\-]+")
 
 # preset file -> its place in the project settings, relative to the folder
 PRESET_FILES = {
@@ -261,6 +266,98 @@ def forward_parts(entry, path):
     return listen, host, target
 
 
+def needs_proxy(policy):
+    return policy["network"] == "isolated" or bool(policy.get("upstream"))
+
+
+def upstream_host_ok(host):
+    if re.fullmatch(r"[A-Za-z0-9._\-]+", host):
+        return True
+    if host.startswith("[") and host.endswith("]"):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+def upstream_credentials_ok(user, password):
+    if not isinstance(user, str) or not isinstance(password, str):
+        return False
+    if not user or not password:
+        return False
+    # tinyproxy builds "user:pass" for HTTP and two length-prefixed fields for SOCKS5.
+    if len(user.encode()) + len(password.encode()) + 1 > 255:
+        return False
+    forbidden = set('@#"\\')
+    for value in (user, password):
+        if not value.isascii() or any(c.isspace() or c in forbidden or ord(c) < 32 or ord(c) == 127 for c in value):
+            return False
+    return ":" not in user
+
+
+def site_spec_ok(entry):
+    if not SITE_SPEC.fullmatch(entry):
+        return False
+    _, sep, _ = entry.partition("/")
+    if sep:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+            return True
+        except ValueError:
+            return False
+    try:
+        ipaddress.ip_address(entry)
+        return True
+    except ValueError:
+        return bool(re.fullmatch(r"\.?[A-Za-z0-9._\-]*", entry))
+
+
+def read_upstream(policy, path):
+    upstream = policy.get("upstream")
+    if upstream is None:
+        return None
+    if not isinstance(upstream, dict):
+        die(f"{path}: upstream must be a table.")
+    unknown = set(upstream) - UPSTREAM_KEYS
+    if unknown:
+        die(f"{path}: unknown upstream key(s): {', '.join(sorted(unknown))}.")
+    kind = upstream.get("type")
+    if kind == "https":
+        die(f"{path}: upstream.type https is not supported; use http, socks4 or socks5.")
+    if kind not in UPSTREAM_TYPES:
+        die(f"{path}: upstream.type must be one of {', '.join(UPSTREAM_TYPES)}.")
+    host = upstream.get("host")
+    if not isinstance(host, str) or not upstream_host_ok(host):
+        die(f"{path}: upstream.host must be a hostname, an IPv4 address or a bracketed IPv6 address.")
+    port = upstream.get("port")
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        die(f"{path}: upstream.port must be an integer from 1 to 65535.")
+    user = upstream.get("user")
+    password = upstream.get("password")
+    if (user is None) != (password is None):
+        die(f"{path}: upstream.user and upstream.password must be set together.")
+    if kind == "socks4" and user is not None:
+        die(f"{path}: upstream.user/password are not supported for socks4.")
+    if user is not None and not upstream_credentials_ok(user, password):
+        die(f"{path}: upstream credentials must be non-empty ASCII without whitespace, '@', '#', '\"' or '\\'.")
+    no_upstream = upstream.get("no_upstream", [])
+    if not isinstance(no_upstream, list) or not all(isinstance(h, str) and h for h in no_upstream):
+        die(f"{path}: upstream.no_upstream must be a list of non-empty strings.")
+    for entry in no_upstream:
+        if not site_spec_ok(entry):
+            die(f"{path}: upstream.no_upstream entry {entry!r} must be a host, .suffix, IP, IP/bits or IP/mask.")
+    return {
+        "type": kind,
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "no_upstream": list(dict.fromkeys(no_upstream)),
+    }
+
+
 def read_policy(path):
     try:
         policy = tomllib.loads(path.read_text())
@@ -279,18 +376,30 @@ def read_policy(path):
             re.compile(host)
         except re.error as e:
             die(f"{path}: allowlist entry {host!r} is not a valid regex: {e}.")
-    policy["filter"] = filter_lines(allowlist, path)
+    policy["upstream"] = read_upstream(policy, path)
+    if policy["network"] == "isolated":
+        policy["filter"] = filter_lines(allowlist, path)
+    elif policy["upstream"]:
+        # open + upstream: the proxy is the only route, so let every destination through
+        policy["filter"] = filter_lines(["^.*$"], path)
+    else:
+        policy["filter"] = filter_lines(allowlist, path)
     dns = policy.get("dns", "")
     if not isinstance(dns, str) or (dns and not valid_ip(dns)):
         die(f"{path}: dns must be an IP address or an empty string.")
+    policy["dns"] = dns
     forward = policy.get("forward", [])
     if not isinstance(forward, list) or not all(isinstance(f, str) and f for f in forward):
         die(f"{path}: forward must be a list of 'listenport:targethost:targetport' strings.")
     policy["forward"] = [forward_parts(f, path) for f in forward]
     if len({f[0] for f in policy["forward"]}) != len(policy["forward"]):
         die(f"{path}: forward listen ports must be unique.")
-    if policy["forward"] and policy["network"] != "isolated":
-        die(f'{path}: forward needs network = "isolated".')
+    if policy["forward"] and not needs_proxy(policy):
+        die(f'{path}: forward needs network = "isolated" or an [upstream] section.')
+    if policy["upstream"]:
+        for _, host, _ in policy["forward"]:
+            if host not in policy["upstream"]["no_upstream"]:
+                policy["upstream"]["no_upstream"].append(host)
     return policy
 
 
@@ -458,6 +567,32 @@ def ensure_image():
 def remove_isolation(slug):
     subprocess.run(["podman", "rm", "-f", proxy_name(slug)], capture_output=True)
     subprocess.run(["podman", "network", "rm", isolation_name(slug)], capture_output=True)
+    proxy_config_path(slug).unlink(missing_ok=True)
+
+
+def upstream_config(upstream):
+    auth = f"{upstream['user']}:{upstream['password']}@" if upstream["user"] is not None else ""
+    lines = [f"upstream {upstream['type']} {auth}{upstream['host']}:{upstream['port']}"]
+    lines.extend(f'upstream none "{host}"' for host in upstream["no_upstream"])
+    return "\n".join(lines) + "\n"
+
+
+def proxy_config_path(slug):
+    return settings_dir(slug) / "tinyproxy.conf"
+
+
+def write_proxy_config(slug, policy):
+    path = proxy_config_path(slug)
+    upstream = policy.get("upstream")
+    if not upstream:
+        path.unlink(missing_ok=True)
+        return None
+    base = (IMAGES / "proxy" / "tinyproxy.conf").read_text()
+    if not base.endswith("\n"):
+        base += "\n"
+    path.write_text(base + "\n# Per-folder upstream.\n" + upstream_config(upstream))
+    path.chmod(0o600)
+    return path
 
 
 def start_isolation(slug, policy):
@@ -465,6 +600,8 @@ def start_isolation(slug, policy):
     remove_isolation(slug)
     allowlist = settings_dir(slug) / "allowlist"
     allowlist.write_text("\n".join(policy["filter"]) + "\n")
+    conf = write_proxy_config(slug, policy)
+    conf_args = ["-v", f"{conf}:/etc/tinyproxy/tinyproxy.conf:ro,z"] if conf else []
     if subprocess.run(["podman", "network", "create", "--internal", "--disable-dns", net]).returncode != 0:
         die(f"Could not create internal network {net}.")
     build_if_missing(proxy_image(), IMAGES / "proxy")
@@ -474,13 +611,14 @@ def start_isolation(slug, policy):
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m",
         "-v", f"{allowlist}:/etc/tinyproxy/allowlist:ro,z",
+        *conf_args,
         proxy_image(),
     ])
     # tinyproxy parses the allowlist on startup and exits on a bad regex, after podman returns
     time.sleep(0.2)
     if run_proxy.returncode != 0 or not container_running(proxy):
         remove_isolation(slug)
-        die("Could not start proxy container. Check the allowlist and dns in ocy.toml.")
+        die("Could not start proxy container. Check the allowlist, upstream and dns in ocy.toml.")
     if subprocess.run(["podman", "network", "connect", net, proxy]).returncode != 0:
         remove_isolation(slug)
         die(f"Could not connect {proxy} to {net}.")
@@ -492,8 +630,8 @@ def start_isolation(slug, policy):
     return ip
 
 
-def network_args(slug, isolated, proxy_ip):
-    if not isolated:
+def network_args(slug, proxied, proxy_ip):
+    if not proxied:
         return []
     url = f"http://{proxy_ip}:{PROXY_PORT}"
     return [
@@ -612,13 +750,17 @@ def main():
         if read_policy(preset / "ocy.toml")["network"] != policy["network"]:
             warn(f"Project settings use network {policy['network']}, but preset {preset.name} does not. Run 'ocy settings diff'.")
         ensure_image()
-    isolated = policy["network"] == "isolated"
-    info(f"Preset: {preset.name} - network: {policy['network']}.")
+    proxied = needs_proxy(policy)
+    detail = f" - network: {policy['network']}"
+    if policy["upstream"]:
+        detail += f" - upstream: {policy['upstream']['type']} {policy['upstream']['host']}:{policy['upstream']['port']}"
+    info(f"Preset: {preset.name}{detail}.")
 
     if args.dry_run:
-        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, isolated, "PROXY_IP"), policy["forward"], "PROXY_IP")))
+        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, proxied, "PROXY_IP"), policy["forward"], "PROXY_IP")))
         return
-    if not isolated:
+    if not proxied:
+        proxy_config_path(slug).unlink(missing_ok=True)
         sys.exit(run(agent_command(cwd, slug, name, preset.name, [], policy["forward"])))
     try:
         proxy_ip = start_isolation(slug, policy)

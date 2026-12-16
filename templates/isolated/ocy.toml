@@ -1,6 +1,6 @@
 # Isolated network: only hosts matching allowlist (host or host:port) are reachable through the proxy.
 network = "isolated"
-# Used only when isolated. Optional DNS server for the proxy, one IP address. Empty uses the host resolver.
+# Optional DNS server for the proxy, one IP address. Empty uses the host resolver.
 dns = ""
 allowlist = [
   '^registry\.npmjs\.org$',     # plugins and npm MCP servers; any TCP port

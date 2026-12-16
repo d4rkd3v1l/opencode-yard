@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ocy.toml` accepts an optional `[upstream]` table (`http`, `socks4` or
+  `socks5`, optional Basic auth) and `no_upstream` destination list. On
+  `network = "isolated"` the allowlist still applies; on `network = "open"` the
+  proxy is started and every TCP destination is forced through it. `forward`
+  targets are added to `no_upstream` automatically. The generated proxy config
+  is removed at session end and on `ocy kill`.
+- The `routed` preset: `open` plus an SSH SOCKS example.
+
 ## 0.4.0
 
 ### Breaking

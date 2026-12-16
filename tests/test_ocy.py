@@ -167,6 +167,114 @@ class Logic(unittest.TestCase):
         policy = quiet(ocy.read_policy, path)
         self.assertEqual(policy["forward"], [(9876, "host.containers.internal", 9876)])
 
+    def test_upstream_is_parsed_and_needs_proxy(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text(
+            'network = "open"\n'
+            "allowlist = []\n"
+            "[upstream]\n"
+            'type = "socks5"\n'
+            'host = "host.containers.internal"\n'
+            "port = 1080\n"
+            'no_upstream = ["llm.internal.example", "10.0.0.0/8"]\n'
+        )
+        policy = quiet(ocy.read_policy, path)
+        self.assertEqual(policy["upstream"]["type"], "socks5")
+        self.assertEqual(policy["upstream"]["host"], "host.containers.internal")
+        self.assertEqual(policy["upstream"]["port"], 1080)
+        self.assertEqual(policy["upstream"]["no_upstream"], ["llm.internal.example", "10.0.0.0/8"])
+        self.assertTrue(ocy.needs_proxy(policy))
+        self.assertEqual(policy["filter"][0], r"^(.*)(:[0-9]+)?$")
+
+    def test_open_without_upstream_does_not_need_proxy(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text('network = "open"\nallowlist = []\n')
+        policy = quiet(ocy.read_policy, path)
+        self.assertIsNone(policy["upstream"])
+        self.assertFalse(ocy.needs_proxy(policy))
+
+    def test_isolated_with_upstream_keeps_its_allowlist(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text(
+            'network = "isolated"\n'
+            "allowlist = ['^example\\.com$']\n"
+            "[upstream]\n"
+            'type = "socks5"\nhost = "h"\nport = 1080\n'
+        )
+        policy = quiet(ocy.read_policy, path)
+        self.assertTrue(ocy.needs_proxy(policy))
+        self.assertEqual(policy["filter"][0], r"^(example\.com)(:[0-9]+)?$")
+
+    def test_upstream_config_renders_auth_and_exceptions(self):
+        upstream = {
+            "type": "http", "host": "proxy.example", "port": 3128,
+            "user": "alice", "password": "secret",
+            "no_upstream": ["llm.internal.example", "10.0.0.0/8"],
+        }
+        self.assertEqual(
+            ocy.upstream_config(upstream),
+            'upstream http alice:secret@proxy.example:3128\n'
+            'upstream none "llm.internal.example"\n'
+            'upstream none "10.0.0.0/8"\n',
+        )
+
+    def test_write_proxy_config_writes_and_removes_the_file(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text(
+            'network = "open"\n'
+            "allowlist = []\n"
+            "[upstream]\n"
+            'type = "socks5"\n'
+            'host = "host.containers.internal"\n'
+            "port = 1080\n"
+            'no_upstream = ["llm.internal.example"]\n'
+        )
+        policy = quiet(ocy.read_policy, path)
+        slug = ocy.project_slug(Path("/home/x/proxy-config"))
+        ocy.settings_dir(slug).mkdir(parents=True)
+        conf = ocy.write_proxy_config(slug, policy)
+        self.assertEqual(conf, ocy.proxy_config_path(slug))
+        text = conf.read_text()
+        self.assertIn("upstream socks5 host.containers.internal:1080", text)
+        self.assertIn('upstream none "llm.internal.example"', text)
+        self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
+        policy["upstream"] = None
+        self.assertIsNone(ocy.write_proxy_config(slug, policy))
+        self.assertFalse(conf.exists())
+
+    def test_forward_with_upstream_adds_no_upstream(self):
+        path = Path(HOME) / "ocy.toml"
+        path.write_text(
+            'network = "open"\nallowlist = []\n'
+            'forward = ["9876:host.containers.internal:9876"]\n'
+            "[upstream]\n"
+            'type = "socks5"\nhost = "host.containers.internal"\nport = 1080\n'
+        )
+        policy = quiet(ocy.read_policy, path)
+        self.assertEqual(policy["upstream"]["no_upstream"], ["host.containers.internal"])
+
+    def test_invalid_upstream_fails_closed(self):
+        path = Path(HOME) / "ocy.toml"
+        bad = [
+            'network = "open"\nallowlist = []\nupstream = "socks5://host:1080"\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "https"\nhost = "h"\nport = 1\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nport = 1080\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 0\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 65536\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h h"\nport = 1080\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 1080\nuser = "u"\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks4"\nhost = "h"\nport = 1080\nuser = "u"\npassword = "p"\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 1080\nno_upstream = ["^internal$"]\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 1080\nno_upstream = ["a b"]\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 1080\nno_upstream = ["host/path"]\n',
+            'network = "open"\nallowlist = []\n[upstream]\ntype = "socks5"\nhost = "h"\nport = 1080\nextra = 1\n',
+        ]
+        for text in bad:
+            path.write_text(text)
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                quiet(ocy.read_policy, path)
+
     def test_invalid_forward_fails_closed(self):
         path = Path(HOME) / "ocy.toml"
         bad = [
@@ -311,9 +419,12 @@ class Shipped(unittest.TestCase):
     def test_home_is_open_and_work_is_isolated(self):
         self.assertEqual(ocy.read_policy(ocy.TEMPLATES / "open" / "ocy.toml")["network"], "open")
         self.assertEqual(ocy.read_policy(ocy.TEMPLATES / "isolated" / "ocy.toml")["network"], "isolated")
+        routed = ocy.read_policy(ocy.TEMPLATES / "routed" / "ocy.toml")
+        self.assertEqual(routed["network"], "open")
+        self.assertEqual(routed["upstream"]["type"], "socks5")
 
     def test_templates_are_complete_and_parse(self):
-        for name in ("open", "isolated"):
+        for name in ("open", "isolated", "routed"):
             preset = ocy.TEMPLATES / name
             for f in ocy.PRESET_FILES:
                 self.assertTrue((preset / f).is_file(), f"{name}/{f}")
@@ -410,6 +521,12 @@ class Podman(unittest.TestCase):
         self.assertIn("HTTPS_PROXY=http://PROXY_IP:8888", r.stdout)
         self.assertIn("HTTP_PROXY=http://PROXY_IP:8888", r.stdout)
         self.assertIn("/etc/opencode/opencode.json:ro,z", r.stdout)
+
+    def test_routed_preset_dry_run_uses_proxy(self):
+        r = self.run_preset("routed", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"--network ocy-{self.slug()}", r.stdout)
+        self.assertIn("HTTPS_PROXY=http://PROXY_IP:8888", r.stdout)
 
     def test_forward_wraps_the_entrypoint(self):
         self.run_preset("isolated")
@@ -684,6 +801,70 @@ class Podman(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(any(line.startswith("network create") for line in self.podman_lines()))
 
+    def test_open_with_upstream_uses_proxy_and_mounts_config(self):
+        self.run_preset("open")
+        self.set_policy(
+            'network = "open"\n'
+            "allowlist = []\n"
+            "[upstream]\n"
+            'type = "socks5"\n'
+            'host = "host.containers.internal"\n'
+            "port = 1080\n"
+            'no_upstream = ["llm.internal.example"]\n'
+        )
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        agent = [line for line in self.podman_lines() if line.startswith("run --rm")][-1]
+        self.assertIn(f"--network ocy-{self.slug()}", agent)
+        self.assertIn("HTTPS_PROXY=http://10.89.0.5:8888", agent)
+        self.assertIn(r"^(.*)(:[0-9]+)?$", (self.folder() / "allowlist").read_text())
+        conf = self.folder() / "tinyproxy.conf"
+        self.assertIn(f"-v {conf}:/etc/tinyproxy/tinyproxy.conf:ro,z", self.proxy_run())
+        self.assertFalse(conf.exists())
+        self.assertEqual(
+            self.podman_lines()[-2:],
+            [f"rm -f ocy-{self.slug()}-proxy", f"network rm ocy-{self.slug()}"],
+        )
+
+    def test_upstream_credentials_stay_out_of_the_agent_command(self):
+        self.run_preset("open")
+        self.set_policy(
+            'network = "open"\n'
+            "allowlist = []\n"
+            "[upstream]\n"
+            'type = "http"\n'
+            'host = "proxy.example"\n'
+            "port = 3128\n"
+            'user = "alice"\n'
+            'password = "s3cret"\n'
+        )
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        agent = [line for line in self.podman_lines() if line.startswith("run --rm")][-1]
+        self.assertNotIn("s3cret", agent)
+        self.assertNotIn("alice", agent)
+
+    def test_proxy_config_is_not_generated_without_upstream(self):
+        r = self.run_preset("isolated")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.folder() / "tinyproxy.conf").exists())
+
+    def test_kill_removes_a_stale_proxy_config(self):
+        conf = self.folder() / "tinyproxy.conf"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text("stale\n")
+        r = self.run_ocy("kill")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(conf.exists())
+
+    def test_open_start_removes_a_stale_proxy_config(self):
+        self.run_preset("open")
+        conf = self.folder() / "tinyproxy.conf"
+        conf.write_text("stale\n")
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(conf.exists())
+
     def test_preset_show_and_path(self):
         r = self.run_ocy("preset")
         self.assertIn("No preset set", r.stdout)
@@ -694,7 +875,7 @@ class Podman(unittest.TestCase):
     def test_preset_list_shows_templates(self):
         r = self.run_ocy("preset", "list")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split(), ["isolated", "open"])
+        self.assertEqual(r.stdout.split(), ["isolated", "open", "routed"])
 
     def test_preset_set_rejects_unknown_preset(self):
         r = self.run_ocy("preset", "set", "nope")

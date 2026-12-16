@@ -73,7 +73,7 @@ ocy settings reset          # copy the preset over the settings (asks first)
 
 ```toml
 network = "isolated"     # "open" or "isolated"
-dns = ""                 # optional, isolated only, one IP
+dns = ""                 # optional, proxy only, one IP
 allowlist = [
   '^registry\.npmjs\.org$',          # any TCP port
   '^pypi\.org$',                     # uvx and pip packages
@@ -83,30 +83,68 @@ allowlist = [
 # Optional: publish an allowlisted target on the container's loopback, for
 # clients that only accept Host localhost/127.0.0.1 (Burp MCP, for example).
 # forward = ["9876:host.containers.internal:9876"]
+
+# Optional upstream proxy; see the rules below.
+# [upstream]
+# type = "socks5"
+# host = "host.containers.internal"
+# port = 1080
+# user = "..."
+# password = "..."
+# no_upstream = ["llm.internal.example", "10.0.0.0/8"]
 ```
 
 - `network` and `allowlist` are required. `dns` is optional.
 - Invalid TOML, an unknown network, a bad DNS address or a bad allowlist stops
   the start; it never falls back to open.
-- Each entry must be anchored (`^...$`) and be a valid POSIX extended regex.
-  Python syntax such as `(?:...)`, lookaround and `(?i)` stops the proxy at
-  startup.
+- Each allowlist entry must be anchored (`^...$`) and be a valid POSIX extended
+  regex. Python syntax such as `(?:...)`, lookaround and `(?i)` stops the proxy
+  at startup.
 - A host-only entry allows every TCP port. Add `:port` before `$` for one port.
   Matching is case-insensitive for the host and, when present, the port.
 - The proxy accepts `CONNECT` and plain HTTP for allowlisted destinations.
   Plain HTTP is forwarded unencrypted, so use HTTPS for sensitive traffic.
   TLS-inspection certificates are not handled.
 - `allowlist` is ignored when `network = "open"`.
+- `[upstream]` starts the proxy for `open` and forces the agent onto the
+  folder's internal network. Without it, `open` is direct as before.
+  `upstream.type` is `http`, `socks4` or `socks5`; `https` upstreams and NTLM
+  are not supported. `user` and `password` are optional for `http` and
+  `socks5`.
+- `no_upstream` entries skip the upstream but still go through the proxy. Each
+  is a tinyproxy host, `.suffix`, IP, IP/bits or IP/mask, not a regex, and
+  routing is per host (no `:port`). Matching uses the host the client requests,
+  so list the hostname if the client uses one. In `isolated` mode the
+  destination must also be in `allowlist`. Hosts used by `forward` are added
+  automatically.
 - The policy is read from the folder's settings on every start.
-- `forward` is optional and needs `network = "isolated"`. Each entry
-  `listenport:targethost:targetport` starts a `socat` listener on the
-  container's `127.0.0.1` and connects through the proxy to the target, so the
-  target sees `Host: 127.0.0.1:listenport`. The target still has to be in
+- `forward` is optional and needs `network = "isolated"` or an `[upstream]`.
+  Each entry `listenport:targethost:targetport` starts a `socat` listener on
+  the container's `127.0.0.1` and connects through the proxy to the target, so
+  the target sees `Host: 127.0.0.1:listenport`. The target still has to be in
   `allowlist`; `forward` opens nothing new. Use one listen port per entry.
 - `forward` only changes the name the target sees. Use
   `host.containers.internal` for a service on the host, if Podman offers it.
 - The proxy drops connections idle for 10 minutes (`Timeout 600`). A
   long-lived stream such as MCP SSE may need to reconnect.
+
+The `routed` preset is `open` plus an SSH SOCKS example:
+
+```sshconfig
+Host routed
+    HostName esxi.example.lan
+    User root
+    DynamicForward 0.0.0.0:1080
+```
+
+Run `ssh -N routed`. A plain `ssh -D 1080` listens on the host loopback, which
+the proxy container cannot reach; use `0.0.0.0` or the host's reachable
+address. `0.0.0.0` exposes an unauthenticated SOCKS proxy, so restrict it with
+a firewall. Tinyproxy sends SOCKS5 destinations as hostnames, so the SSH server
+resolves proxied names. Add internal model hosts to `no_upstream` so they
+bypass the tunnel; they are still routed through the local proxy and stay out
+of `NO_PROXY`. The agent has no direct route in routed mode, so commands must
+honor `HTTP(S)_PROXY`.
 
 Plugins listed in `opencode.jsonc` install from npm on first run, so keep
 `registry.npmjs.org` in the allowlist of presets with `network = "isolated"` that
@@ -135,6 +173,6 @@ ocy settings reset
 ```
 
 To keep edits that a reset would replace, apply the changes by hand instead. For
-settings, move the folder's allowlist, `forward` or `opencode.json` edits into
-the preset first; `ocy settings reset` overwrites them and refuses while a
-session runs.
+settings, move the folder's allowlist, `upstream`, `forward` or `opencode.json`
+edits into the preset first; `ocy settings reset` overwrites them and refuses
+while a session runs.
