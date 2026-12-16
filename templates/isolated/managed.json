@@ -5,7 +5,6 @@
   "permissions": [
     { "action": "shell", "resource": "git reset --hard*", "effect": "ask" },
     { "action": "shell", "resource": "git clean*", "effect": "ask" },
-    { "action": "shell", "resource": "rm *", "effect": "ask" },
     { "action": "webfetch", "resource": "*", "effect": "deny" }
   ],
   "policies": [

@@ -59,7 +59,7 @@ summary in the README.
 
 ## Guardrails
 
-`managed.json` denies `git push`, asks before `rm`, `git reset --hard` and
+`managed.json` denies `git push`, asks before `git reset --hard` and
 `git clean`, and cannot be edited by the agent. These are patterns, not a
 boundary: a creative command can get past them.
 

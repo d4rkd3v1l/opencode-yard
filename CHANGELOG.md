@@ -12,6 +12,12 @@
   is removed at session end and on `ocy kill`.
 - The `routed` preset: `open` plus an SSH SOCKS example.
 
+### Removed
+
+- The `rm *` ask guardrail. It fired on routine cleanup and was easy to bypass
+  with `mv`, truncation or a short script; `git reset --hard` and `git clean`
+  still ask.
+
 ## 0.4.0
 
 ### Breaking

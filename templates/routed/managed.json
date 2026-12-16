@@ -3,8 +3,7 @@
   "update": "disable",
   "permissions": [
     { "action": "shell", "resource": "git reset --hard*", "effect": "ask" },
-    { "action": "shell", "resource": "git clean*", "effect": "ask" },
-    { "action": "shell", "resource": "rm *", "effect": "ask" }
+    { "action": "shell", "resource": "git clean*", "effect": "ask" }
   ],
   "policies": [
     { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" }
