@@ -551,6 +551,48 @@ class Podman(unittest.TestCase):
         self.assertIn("--entrypoint /usr/local/bin/opencode", r.stdout)
         self.assertNotIn("socat", r.stdout)
 
+    def test_unknown_flags_are_passed_to_opencode(self):
+        r = self.run_preset("open", "--dry-run", "-c")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(shlex.split(r.stdout)[-1], "-c")
+
+    def test_flags_with_values_are_passed_to_opencode(self):
+        r = self.run_preset("open", "--dry-run", "-s", "ses_4f2a1c")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(shlex.split(r.stdout)[-2:], ["-s", "ses_4f2a1c"])
+
+    def test_double_dash_passes_everything_after_it(self):
+        r = self.run_preset("open", "--dry-run", "--", "-c", "--auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(shlex.split(r.stdout)[-2:], ["-c", "--auto"])
+
+    def test_passthrough_reaches_the_forward_wrapper(self):
+        self.run_preset("isolated")
+        self.set_policy(
+            'network = "isolated"\n'
+            "allowlist = ['^host\\\\.containers\\\\.internal:9876$']\n"
+            'forward = ["9876:host.containers.internal:9876"]\n'
+        )
+        r = self.run_ocy("--dry-run", "--", "-c")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('exec "$0" "$@"', r.stdout)
+        self.assertEqual(shlex.split(r.stdout)[-2:], ["/usr/local/bin/opencode", "-c"])
+
+    def test_passthrough_is_rejected_with_a_subcommand(self):
+        r = self.run_ocy("shell", "-c")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("-c", r.stderr)
+        r = self.run_ocy("kill", "--", "-c")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("-c", r.stderr)
+        self.assertEqual(self.podman_lines(), [])
+
+    def test_a_bare_word_is_not_passed_to_opencode(self):
+        r = self.run_ocy("--dry-run", "app")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("invalid choice: 'app'", r.stderr)
+        self.assertEqual(self.podman_lines(), [])
+
     def test_agent_mounts_only_workspace_home_and_managed(self):
         r = self.run_preset("open", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)

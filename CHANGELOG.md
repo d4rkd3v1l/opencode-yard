@@ -4,6 +4,11 @@
 
 ### Added
 
+- `ocy` forwards OpenCode's own flags: a flag it does not recognise (for example
+  `ocy -c` or `ocy -s ses_4f2a1c`) is passed to the entrypoint, and everything
+  after `--` is passed untouched. Subcommands still reject them, and a bare word
+  is still an error, so a typo cannot become OpenCode's directory. With
+  `forward` targets the flags reach the `exec` wrapper too.
 - `ocy.toml` accepts an optional `[upstream]` table (`http`, `socks4` or
   `socks5`, optional Basic auth) and `no_upstream` destination list. On
   `network = "isolated"` the allowlist still applies; on `network = "open"` the

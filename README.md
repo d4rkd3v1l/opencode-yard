@@ -24,10 +24,15 @@ ln -s <ocy-dir>/ocy ~/.local/bin/ocy
 ```sh
 cd <your-folder>
 ocy                    # OpenCode TUI for this folder
+ocy -c                 # resume this folder's last OpenCode session
+ocy -- -c --auto       # anything after -- goes to OpenCode untouched
 ocy shell              # sh inside the running session
 ocy kill               # remove this folder's container, proxy and network
 ocy --dry-run          # print the container command only
 ```
+
+`ocy`'s own flags (`--dry-run`, `-f`) must come before OpenCode's, because the
+first flag `ocy` does not recognise starts the passthrough.
 
 One session runs per folder. If `ocy` finds an existing container, a session is
 still running or a killed one left it behind; `ocy kill` removes it.

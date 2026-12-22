@@ -6,6 +6,7 @@
   ocy kill             remove this folder's container, proxy and network, running or stale
   ocy preset show|list|set <name>|path|diff <name>|reset <name>
   ocy settings path|diff|reset
+  ocy -c ...           OpenCode's flags (e.g. -c to resume); '--' forces the split
   ocy --dry-run ...    print the container command instead of running it (plain ocy only)
   ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
 
@@ -96,6 +97,16 @@ def die(msg):
     sys.exit(1)
 
 
+def split_passthrough(argv, known):
+    """ocy's flags come first: the first flag it does not know, or `--`, starts OpenCode's."""
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            return argv[:i], argv[i + 1:]
+        if arg.startswith("-") and arg not in known:
+            return argv[:i], argv[i:]
+    return argv, []
+
+
 def parse(argv):
     p = argparse.ArgumentParser(prog="ocy", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
@@ -116,7 +127,13 @@ def parse(argv):
     settings_sub.add_parser("path", help="print where this folder's opencode.json lives")
     settings_sub.add_parser("diff", help="show what reset would change")
     settings_sub.add_parser("reset", help="copy the preset back over this folder's settings (asks first)")
-    return p.parse_args(argv)
+    known = {flag for action in p._actions for flag in action.option_strings}  # ocy's own, plus -h
+    left, opencode = split_passthrough(argv, known)
+    args = p.parse_args(left)
+    if opencode and args.command is not None:
+        p.error(f"ocy {args.command} takes no OpenCode flags: {' '.join(opencode)}")
+    args.opencode = opencode
+    return args
 
 
 def require_podman():
@@ -650,9 +667,9 @@ def env_file_args():
     return ["--env-file", str(ENV_FILE)]
 
 
-def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None):
+def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None, opencode_args=()):
     entry = ["--entrypoint", "/usr/local/bin/opencode"]
-    tail = [opencode_image()]
+    tail = [opencode_image(), *opencode_args]
     if forward:
         # Each forward binds a loopback port the agent's NO_PROXY sends straight to
         # socat; socat reaches the allowlisted target through the proxy.
@@ -662,7 +679,8 @@ def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None):
             for listen, host, port in forward
         )
         entry = ["--entrypoint", "/bin/sh"]
-        tail = [opencode_image(), "-c", script + 'exec "$0"', "/usr/local/bin/opencode"]
+        # `$@` forwards the OpenCode flags that follow the script's `$0`.
+        tail = [opencode_image(), "-c", script + 'exec "$0" "$@"', "/usr/local/bin/opencode", *opencode_args]
     return [
         "podman", "run", "--rm", "--init", "--name", name, *tty_flags(),
         "--read-only",
@@ -757,14 +775,14 @@ def main():
     info(f"Preset: {preset.name}{detail}.")
 
     if args.dry_run:
-        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, proxied, "PROXY_IP"), policy["forward"], "PROXY_IP")))
+        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, proxied, "PROXY_IP"), policy["forward"], "PROXY_IP", args.opencode)))
         return
     if not proxied:
         proxy_config_path(slug).unlink(missing_ok=True)
-        sys.exit(run(agent_command(cwd, slug, name, preset.name, [], policy["forward"])))
+        sys.exit(run(agent_command(cwd, slug, name, preset.name, [], policy["forward"], None, args.opencode)))
     try:
         proxy_ip = start_isolation(slug, policy)
-        rc = run(agent_command(cwd, slug, name, preset.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip))
+        rc = run(agent_command(cwd, slug, name, preset.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip, args.opencode))
     finally:
         remove_isolation(slug)
     sys.exit(rc)
