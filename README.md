@@ -94,7 +94,7 @@ agent can read the variables inside the container, and a same-user
 
 The three `OPENCODE_DISABLE_*` lines are safe defaults for every preset: they
 stop the model catalog fetch, update check and signed-out free-model fallback.
-OpenCode 2.5.0 sends no telemetry by default; leave
+OpenCode 2.6.6 sends no telemetry by default; leave
 `OTEL_EXPORTER_OTLP_ENDPOINT` unset.
 
 `OPENCODE_DISABLE_PROJECT_CONFIG=1` also ignores repo `.opencode` config and

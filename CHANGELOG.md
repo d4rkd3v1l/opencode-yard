@@ -17,6 +17,11 @@
   is removed at session end and on `ocy kill`.
 - The `routed` preset: `open` plus an SSH SOCKS example.
 
+### Changed
+
+- OpenCode 2.6.6 (was 2.5.0). The new pin rebuilds the image on the next start;
+  the old image stays in Podman until you remove it.
+
 ### Removed
 
 - The `rm *` ask guardrail. It fired on routine cleanup and was easy to bypass
