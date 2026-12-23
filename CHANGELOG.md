@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ocy forget` deletes everything ocy stores for the current folder outside it:
+  the container `home` (config, sessions, logins, tools, caches), `ocy.toml`,
+  `managed.json`, the preset choice, the lock file, and a leftover container,
+  network or proxy. It asks first, refuses while a session is still attached,
+  and leaves the project folder, presets and `~/.config/ocy/env` alone. The next
+  start in that folder behaves like a first run.
+
 ## 0.5.0
 
 ### Added

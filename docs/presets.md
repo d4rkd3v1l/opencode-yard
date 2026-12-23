@@ -176,3 +176,25 @@ To keep edits that a reset would replace, apply the changes by hand instead. For
 settings, move the folder's allowlist, `upstream`, `forward` or `opencode.json`
 edits into the preset first; `ocy settings reset` overwrites them and refuses
 while a session runs.
+
+## Starting over in a folder
+
+`ocy forget` removes everything `ocy` keeps for the current folder, outside the
+folder itself:
+
+- `~/.local/share/ocy/<slug>/` — the container `home` (OpenCode config copy,
+  sessions, logins, cached models, `uv`/`npm`/`bun` installs), `ocy.toml`,
+  `managed.json`, and the generated allowlist and proxy config.
+- `~/.local/share/ocy/<slug>.preset` — the preset choice.
+- A leftover container, network or proxy for the folder. It refuses while a
+  session is still attached; run `ocy kill` first.
+
+Your presets, `~/.config/ocy/env`, the images and the project folder are not
+touched. The command asks first, and it refuses to delete a symlinked settings
+directory. Policy edits in `ocy.toml` go with the rest, so move them into the
+preset before forgetting.
+
+Afterwards the folder is a first run again: the next `ocy` asks for a preset and
+copies the four files fresh. On SELinux systems, the `:z` relabel of the project
+from earlier mounts is not reverted, because that would mean relabelling your
+own files.

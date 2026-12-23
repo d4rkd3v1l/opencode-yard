@@ -118,6 +118,13 @@ class Logic(unittest.TestCase):
         args = argparse.Namespace(dry_run=True)
         self.assertEqual(quiet(ocy.resolve_preset, slug, args), "open")
 
+    def test_human_size(self):
+        self.assertEqual(ocy.human_size(0), "0 B")
+        self.assertEqual(ocy.human_size(1023), "1023 B")
+        self.assertEqual(ocy.human_size(1024), "1.0 KiB")
+        self.assertEqual(ocy.human_size(1536), "1.5 KiB")
+        self.assertEqual(ocy.human_size(5 * 1024**3), "5.0 GiB")
+
     def test_interactive_start_asks_until_a_valid_preset_is_chosen(self):
         slug = ocy.project_slug(Path("/home/x/ask"))
         stdin = mock.Mock()
@@ -680,6 +687,78 @@ class Podman(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(f"rm -f ocy-{self.slug()}", self.podman_lines())
         self.assertIn(f"rm -f ocy-{self.slug()}-proxy", self.podman_lines())
+
+    def test_forget_deletes_folder_state_and_keeps_the_project(self):
+        self.run_preset("open")
+        keep = self.project / "keep.txt"
+        keep.write_text("mine\n")
+        (self.folder() / "home" / "session.db").write_text("x")
+        r = self.run_ocy("forget", stdin="y\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Forgot this folder", r.stderr)
+        self.assertIn(str(self.folder()), r.stderr)
+        self.assertFalse(self.folder().exists())
+        self.assertFalse((self.home / ".local/share/ocy" / f"{self.slug()}.preset").exists())
+        self.assertFalse((self.home / ".local/share/ocy" / f"{self.slug()}.lock").exists())
+        self.assertEqual(keep.read_text(), "mine\n")
+        self.assertTrue((self.home / ".config/ocy/presets/open").is_dir())
+
+    def test_forget_cancels_without_confirmation(self):
+        self.run_preset("open")
+        for stdin in ("n\n", ""):
+            r = self.run_ocy("forget", stdin=stdin)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("Cancelled", r.stderr)
+            self.assertTrue(self.folder().exists())
+            self.assertTrue((self.home / ".local/share/ocy" / f"{self.slug()}.preset").exists())
+
+    def test_forget_refuses_a_session_that_is_still_attached(self):
+        self.run_preset("open")
+        r = self.run_ocy("forget", stdin="y\n", extra_env={"FAKE_EXISTS": "1", "FAKE_RUNNING": "1"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ocy kill", r.stderr)
+        self.assertTrue(self.folder().exists())
+        self.assertNotIn(f"rm -f ocy-{self.slug()}", self.podman_lines())
+
+    def test_forget_removes_a_leftover_container_and_isolation(self):
+        self.run_preset("open")
+        r = self.run_ocy("forget", stdin="y\n", extra_env={"FAKE_EXISTS": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.podman_lines()
+        self.assertIn(f"rm -f ocy-{self.slug()}", lines)
+        self.assertIn(f"rm -f ocy-{self.slug()}-proxy", lines)
+        self.assertIn(f"network rm ocy-{self.slug()}", lines)
+        self.assertFalse(self.folder().exists())
+
+    def test_forget_without_state_creates_nothing(self):
+        r = self.run_ocy("forget")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Nothing to forget", r.stderr)
+        self.assertFalse((self.home / ".local/share/ocy").exists())
+        self.assertEqual(self.podman_lines(), [])
+
+    def test_start_after_forget_asks_for_a_preset_again(self):
+        self.run_preset("open")
+        self.run_ocy("forget", stdin="y\n")
+        r = self.run_ocy()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("No preset set for this folder", r.stderr)
+        self.run_preset("open")
+        r = self.run_ocy()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.folder() / "home" / ".config" / "opencode" / "opencode.json").is_file())
+
+    def test_forget_refuses_a_symlinked_settings_dir(self):
+        self.run_ocy("preset", "set", "open")
+        target = self.home / "elsewhere"
+        target.mkdir()
+        link = self.home / ".local/share/ocy" / self.slug()
+        link.symlink_to(target)
+        r = self.run_ocy("forget", stdin="y\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("symlink", r.stderr)
+        self.assertTrue(target.exists())
+        self.assertTrue(link.is_symlink())
 
     def test_shell_attaches_to_running_session(self):
         self.run_preset("open")

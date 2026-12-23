@@ -28,6 +28,7 @@ ocy -c                 # resume this folder's last OpenCode session
 ocy -- -c --auto       # anything after -- goes to OpenCode untouched
 ocy shell              # sh inside the running session
 ocy kill               # remove this folder's container, proxy and network
+ocy forget             # delete ocy's data for this folder (asks first)
 ocy --dry-run          # print the container command only
 ```
 
@@ -36,6 +37,13 @@ first flag `ocy` does not recognise starts the passthrough.
 
 One session runs per folder. If `ocy` finds an existing container, a session is
 still running or a killed one left it behind; `ocy kill` removes it.
+
+`ocy forget` deletes everything `ocy` stores for this folder outside it: the
+container `home` (OpenCode config, sessions, logins, tools, caches), the
+folder's `ocy.toml` and `managed.json`, the saved preset choice, and any
+leftover container, network or proxy. It asks first; the project folder, your
+presets and `~/.config/ocy/env` are kept. The next `ocy` there is a first run
+and asks for a preset again.
 
 ## Presets
 
