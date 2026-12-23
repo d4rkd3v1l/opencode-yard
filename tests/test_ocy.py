@@ -58,6 +58,11 @@ def quiet(fn, *args):
         return fn(*args)
 
 
+class Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
 def mounts(stdout):
     args = shlex.split(stdout)
     return [args[i + 1] for i, a in enumerate(args) if a == "-v"]
@@ -117,6 +122,39 @@ class Logic(unittest.TestCase):
         ocy.save_preset(slug, "open")
         args = argparse.Namespace(dry_run=True)
         self.assertEqual(quiet(ocy.resolve_preset, slug, args), "open")
+
+    def test_print_diff_colours_a_terminal(self):
+        out = Tty()
+        with mock.patch.dict(os.environ), mock.patch("sys.stdout", out):
+            os.environ.pop("NO_COLOR", None)
+            ocy.print_diff(["--- a/ocy.toml", "+++ b/ocy.toml", "@@ -1 +1 @@", "-old", "+new", " same"])
+        self.assertIn("\033[1m--- a/ocy.toml\033[0m", out.getvalue())
+        self.assertIn("\033[1m+++ b/ocy.toml\033[0m", out.getvalue())
+        self.assertIn("\033[1m@@ -1 +1 @@\033[0m", out.getvalue())
+        self.assertIn("\033[31m-old\033[0m", out.getvalue())
+        self.assertIn("\033[32m+new\033[0m", out.getvalue())
+        self.assertIn(" same\n", out.getvalue())
+
+    def test_print_diff_is_plain_without_a_terminal(self):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            ocy.print_diff(["-old", "+new"])
+        self.assertEqual(out.getvalue(), "-old\n+new\n")
+
+    def test_header_is_bold_on_a_terminal(self):
+        out = Tty()
+        with mock.patch.dict(os.environ), mock.patch("sys.stdout", out):
+            os.environ.pop("NO_COLOR", None)
+            ocy.header("this folder")
+        self.assertEqual(out.getvalue(), "\033[1mthis folder\033[0m\n")
+
+    def test_paint_honours_no_color(self):
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            self.assertEqual(ocy.paint("x", ocy.RED, Tty()), "x")
+            out = Tty()
+            with mock.patch("sys.stdout", out):
+                ocy.header("this folder")
+            self.assertEqual(out.getvalue(), "this folder\n")
 
     def test_interactive_start_asks_until_a_valid_preset_is_chosen(self):
         slug = ocy.project_slug(Path("/home/x/ask"))

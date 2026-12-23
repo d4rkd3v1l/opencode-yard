@@ -73,13 +73,32 @@ PRESET_FILES = {
     "managed.json": "managed.json",
 }
 
-BOLD, YELLOW, RED = "1", "33", "31"
+BOLD, YELLOW, RED, GREEN = "1", "33", "31", "32"
 
 
+# Output rules: data on stdout, diagnostics on stderr. Bold marks structure,
+# green/red mark diff lines; colour only when the target stream is a tty and
+# NO_COLOR is unset. Prompts and data stay plain.
 def paint(text, code, stream=sys.stderr):
     if stream.isatty() and "NO_COLOR" not in os.environ:
         return f"\033[{code}m{text}\033[0m"
     return text
+
+
+def header(text):
+    print(paint(text, BOLD, sys.stdout))
+
+
+def print_diff(lines):
+    for line in lines:
+        if line.startswith(("+++", "---", "@@")):
+            print(paint(line, BOLD, sys.stdout))
+        elif line.startswith("+"):
+            print(paint(line, GREEN, sys.stdout))
+        elif line.startswith("-"):
+            print(paint(line, RED, sys.stdout))
+        else:
+            print(line)
 
 
 def info(msg):
@@ -433,7 +452,7 @@ def resolve_preset(slug, args):
     if args.dry_run or not sys.stdin.isatty():
         die("No preset set for this folder. Run 'ocy preset set <name>'.")
     names = preset_names()
-    print("No preset set for this folder. Choose one:", file=sys.stderr)
+    info("No preset set for this folder. Choose one:")
     for name in names:
         print(f"  {name}", file=sys.stderr)
     choice = ""
@@ -473,7 +492,7 @@ def preset_sync(name, reset):
         info(f"Preset {name} matches its template.")
         return
     for lines in changes:
-        print("\n".join(lines))
+        print_diff(lines)
     if not reset:
         return
     try:
@@ -525,7 +544,7 @@ def settings_command(args, cwd):
         info("Project settings match the preset.")
         return
     for lines in changes:
-        print("\n".join(lines))
+        print_diff(lines)
     if args.action == "diff":
         return
     if shutil.which("podman") and container_running(isolation_name(slug)):
@@ -584,9 +603,10 @@ def paths_command(cwd):
             else:
                 print(f"  {name:<{name_width}}  {display_path(path)}")
 
-    print("this folder")
+    header("this folder")
     show(folder_rows)
-    print("\nshared")
+    print()
+    header("shared")
     show(shared_rows)
 
 

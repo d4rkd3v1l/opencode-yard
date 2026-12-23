@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Output is coloured on a terminal: `ocy paths` section headers and diff headers
+  are bold, added diff lines green and removed ones red. `INFO:`, `WARNING:` and
+  `ERROR:` keep their colours; prompts, paths and other data stay plain.
+  `NO_COLOR` or a redirect turns it off.
+
 ## 0.6.0
 
 ### Breaking
