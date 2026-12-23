@@ -55,16 +55,17 @@ Both transitions work the same way: compare, then reset.
 - **`--dry-run`** creates nothing on the host.
 
 ```sh
+# what is in use
+ocy paths                   # every path, this folder and shared
+
 # template -> preset
 ocy preset list             # templates and presets
 ocy preset show             # this folder's preset
 ocy preset set <name>       # choose the preset for this folder
-ocy preset path             # the preset directory for this folder
 ocy preset diff <name>      # preset vs its template
 ocy preset reset <name>     # copy the template over the preset (asks first)
 
 # preset -> settings
-ocy settings path           # this folder's opencode.json
 ocy settings diff           # settings vs the preset
 ocy settings reset          # copy the preset over the settings (asks first)
 ```

@@ -5,8 +5,9 @@
   ocy shell            sh inside this folder's running session
   ocy kill             remove this folder's container, proxy and network, running or stale
   ocy forget           delete ocy's data for this folder (asks; project untouched)
-  ocy preset show|list|set <name>|path|diff <name>|reset <name>
-  ocy settings path|diff|reset
+  ocy paths            every path ocy uses for this folder
+  ocy preset show|list|set <name>|diff <name>|reset <name>
+  ocy settings diff|reset
   ocy -c ...           OpenCode's flags (e.g. -c to resume); '--' forces the split
   ocy --dry-run ...    print the container command instead of running it (plain ocy only)
   ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
@@ -116,17 +117,16 @@ def parse(argv):
     sub.add_parser("shell", help="open sh inside this folder's running session")
     sub.add_parser("kill", help="remove this folder's container, proxy and network, running or stale")
     sub.add_parser("forget", help="delete ocy's data for this folder (asks first)")
+    sub.add_parser("paths", help="print every path ocy uses for this folder")
     preset = sub.add_parser("preset", help="show, list, set, compare or reset presets")
     preset_sub = preset.add_subparsers(dest="action")
     preset_sub.add_parser("show", help="print this folder's preset (default)")
     preset_sub.add_parser("list", help="list the presets")
-    preset_sub.add_parser("path", help="print the preset directory for this folder")
     preset_sub.add_parser("set", help="choose the preset for this folder").add_argument("name")
     preset_sub.add_parser("diff", help="show how a preset differs from its template").add_argument("name")
     preset_sub.add_parser("reset", help="copy a preset back from its template (asks first)").add_argument("name")
     settings = sub.add_parser("settings", help="this folder's project settings")
     settings_sub = settings.add_subparsers(dest="action", required=True)
-    settings_sub.add_parser("path", help="print where this folder's opencode.json lives")
     settings_sub.add_parser("diff", help="show what reset would change")
     settings_sub.add_parser("reset", help="copy the preset back over this folder's settings (asks first)")
     known = {flag for action in p._actions for flag in action.option_strings}  # ocy's own, plus -h
@@ -453,8 +453,6 @@ def preset_command(args, cwd):
         check_preset(args.name)
         save_preset(slug, args.name)
         info(f"Saved preset {args.name} for this folder. Run 'ocy settings reset' to apply it to existing settings.")
-    elif args.action == "path":
-        print(check_preset(saved_preset(slug)))
     elif args.action in ("diff", "reset"):
         preset_sync(args.name, reset=args.action == "reset")
     else:
@@ -521,9 +519,6 @@ def settings_changes(slug, preset):
 
 def settings_command(args, cwd):
     slug = project_slug(cwd)
-    if args.action == "path":
-        print(settings_opencode_json(slug))
-        return
     preset = check_preset(saved_preset(slug))
     changes = settings_changes(slug, preset)
     if not changes:
@@ -544,6 +539,55 @@ def settings_command(args, cwd):
         return
     copy_preset(slug, preset, overwrite=True)
     info("Project settings reset to the preset.")
+
+
+def display_path(path):
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        return str(path)
+
+
+def paths_command(cwd):
+    slug = project_slug(cwd)
+    folder = settings_dir(slug)
+    preset = read_preset(slug)
+    preset_dir = None
+    if preset:
+        preset_dir = PRESET_ROOT / preset
+        if not preset_dir.is_dir():
+            preset_dir = TEMPLATES / preset
+    folder_rows = [
+        ("workspace", cwd, "-> /workspace"),
+        ("home", folder / "home", "-> /root"),
+        ("opencode", settings_opencode_json(slug), ""),
+        ("cli", folder / "home" / ".config" / "opencode" / "cli.json", ""),
+        ("policy", folder / "ocy.toml", ""),
+        ("guardrails", folder / "managed.json", "-> /etc/opencode/opencode.json (ro)"),
+    ]
+    shared_rows = [
+        ("preset", preset_dir, "(chosen for this folder)" if preset else "(none set for this folder)"),
+        ("presets", PRESET_ROOT, ""),
+        ("env", ENV_FILE, "" if ENV_FILE.exists() else "(absent)"),
+    ]
+    rows = folder_rows + shared_rows
+    name_width = max(len(name) for name, _, _ in rows)
+    # only rows that carry a note need the path column padded; the long ones do not
+    path_width = max(len(display_path(path)) for _, path, note in rows if path is not None and note)
+
+    def show(section):
+        for name, path, note in section:
+            if path is None:
+                print(f"  {name:<{name_width}}  {note}")
+            elif note:
+                print(f"  {name:<{name_width}}  {display_path(path):<{path_width}}  {note}".rstrip())
+            else:
+                print(f"  {name:<{name_width}}  {display_path(path)}")
+
+    print("this folder")
+    show(folder_rows)
+    print("\nshared")
+    show(shared_rows)
 
 
 def container_running(name):
@@ -794,6 +838,9 @@ def main():
         return
     if args.command == "settings":
         settings_command(args, cwd)
+        return
+    if args.command == "paths":
+        paths_command(cwd)
         return
     if args.command == "forget":
         forget_command(project_slug(cwd))

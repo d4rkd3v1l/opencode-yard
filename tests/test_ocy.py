@@ -979,12 +979,35 @@ class Podman(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(conf.exists())
 
-    def test_preset_show_and_path(self):
+    def test_preset_show(self):
         r = self.run_ocy("preset")
         self.assertIn("No preset set", r.stdout)
         self.run_ocy("preset", "set", "open")
         self.assertEqual(self.run_ocy("preset").stdout.strip(), "open")
-        self.assertEqual(self.run_ocy("preset", "path").stdout.strip(), str(self.home / ".config/ocy/presets/open"))
+
+    def test_paths_lists_this_folder_and_shared_files(self):
+        r = self.run_ocy("paths")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("this folder", r.stdout)
+        self.assertIn("shared", r.stdout)
+        self.assertIn("~/app", r.stdout)
+        self.assertIn("-> /workspace", r.stdout)
+        self.assertIn("-> /root", r.stdout)
+        self.assertIn("-> /etc/opencode/opencode.json (ro)", r.stdout)
+        self.assertIn(f"{self.slug()}/home/.config/opencode/opencode.json", r.stdout)
+        self.assertIn("(none set for this folder)", r.stdout)
+        self.assertIn("(absent)", r.stdout)
+        self.assertNotIn(str(self.home), r.stdout)
+        self.assertFalse(self.folder().exists())
+        self.assertEqual(self.podman_lines(), [])
+
+    def test_paths_after_a_start_shows_the_chosen_preset(self):
+        self.run_preset("open")
+        r = self.run_ocy("paths")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        preset = self.home / ".config/ocy/presets/open"
+        self.assertIn(str(preset).replace(str(self.home), "~"), r.stdout)
+        self.assertIn("(chosen for this folder)", r.stdout)
 
     def test_preset_list_shows_templates(self):
         r = self.run_ocy("preset", "list")
@@ -1012,11 +1035,6 @@ class Podman(unittest.TestCase):
         self.assertEqual(host.read_text(), "edited\n")
         self.run_ocy("preset", "reset", "isolated", stdin="y\n")
         self.assertEqual(host.read_text(), (ocy.TEMPLATES / "isolated" / "ocy.toml").read_text())
-
-    def test_settings_path_prints_folder_opencode_json(self):
-        r = self.run_ocy("settings", "path")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), str(self.folder() / "home/.config/opencode/opencode.json"))
 
     def test_settings_diff_reports_matches_and_changes_without_writing(self):
         self.run_preset("open")

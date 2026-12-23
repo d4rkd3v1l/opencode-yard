@@ -29,6 +29,7 @@ ocy -- -c --auto       # anything after -- goes to OpenCode untouched
 ocy shell              # sh inside the running session
 ocy kill               # remove this folder's container, proxy and network
 ocy forget             # delete ocy's data for this folder (asks first)
+ocy paths              # every path ocy uses for this folder
 ocy --dry-run          # print the container command only
 ```
 
@@ -63,6 +64,9 @@ a preset reach a project only through `ocy settings reset`.
 | `cli.json` | Terminal preferences | `home/.config/opencode/cli.json` |
 | `ocy.toml` | Network policy | `ocy.toml` |
 | `managed.json` | Read-only guardrails | `/etc/opencode/opencode.json` |
+
+`ocy paths` prints these with their locations, the container mount destinations,
+and the preset and env file in use.
 
 ```sh
 ocy preset list

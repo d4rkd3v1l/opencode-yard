@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+### Breaking
+
+- `ocy preset path` and `ocy settings path` are removed. `ocy paths` prints
+  every path ocy uses, grouped into this folder and shared files.
+
 ### Added
 
+- `ocy paths` prints what is in use for this folder (workspace, home, OpenCode
+  config and CLI settings, policy, guardrails) plus the shared preset and env
+  paths, with the container destinations and whether the optional ones exist.
 - `ocy forget` deletes everything ocy stores for the current folder outside it:
   the container `home` (config, sessions, logins, tools, caches), `ocy.toml`,
   `managed.json`, the preset choice, the lock file, and a leftover container,
