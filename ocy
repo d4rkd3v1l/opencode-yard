@@ -555,26 +555,6 @@ def container_exists(name):
     return subprocess.run(["podman", "container", "exists", name], capture_output=True).returncode == 0
 
 
-def dir_size(path):
-    total = 0
-    for root, _, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.lstat(os.path.join(root, name)).st_size
-            except OSError:
-                pass
-    return total
-
-
-def human_size(size):
-    value = float(size)
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if value < 1024 or unit == "TiB":
-            break
-        value /= 1024
-    return f"{int(value)} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-
-
 def tty_flags():
     return ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else ["-i"]
 
@@ -768,17 +748,8 @@ def forget_command(slug):
     has_podman = bool(shutil.which("podman"))
     if has_podman and container_running(name):
         die(f"A session is still attached to {name}. Run 'ocy kill' first.")
-    print("ocy keeps this for the folder, outside the project:", file=sys.stderr)
-    if folder.exists():
-        print(f"  {folder}  ({human_size(dir_size(folder))})", file=sys.stderr)
-        print("    home (OpenCode config, sessions, logins, tools, caches), ocy.toml, managed.json", file=sys.stderr)
-    if saved.exists():
-        print(f"  {saved}", file=sys.stderr)
-    if has_podman:
-        print("  any leftover container, network or proxy for this folder", file=sys.stderr)
-    print("Presets, ~/.config/ocy/env and the images are kept. The next 'ocy' here asks for a preset.", file=sys.stderr)
     try:
-        answer = input("Forget this folder? [y/N] ").strip().lower()
+        answer = input("Forget this folder: remove all ocy data, as if it was never an ocy project. [y/N] ").strip().lower()
     except EOFError:
         answer = ""
     if answer != "y":
@@ -803,7 +774,7 @@ def forget_command(slug):
         STATE_ROOT.rmdir()  # only succeeds when no other folder stores anything
     except OSError:
         pass
-    info("Forgot this folder. The next start here asks for a preset.")
+    info("Forgot this folder.")
 
 
 def shell_container(name, slug):

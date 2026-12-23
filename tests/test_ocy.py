@@ -118,13 +118,6 @@ class Logic(unittest.TestCase):
         args = argparse.Namespace(dry_run=True)
         self.assertEqual(quiet(ocy.resolve_preset, slug, args), "open")
 
-    def test_human_size(self):
-        self.assertEqual(ocy.human_size(0), "0 B")
-        self.assertEqual(ocy.human_size(1023), "1023 B")
-        self.assertEqual(ocy.human_size(1024), "1.0 KiB")
-        self.assertEqual(ocy.human_size(1536), "1.5 KiB")
-        self.assertEqual(ocy.human_size(5 * 1024**3), "5.0 GiB")
-
     def test_interactive_start_asks_until_a_valid_preset_is_chosen(self):
         slug = ocy.project_slug(Path("/home/x/ask"))
         stdin = mock.Mock()
@@ -696,7 +689,7 @@ class Podman(unittest.TestCase):
         r = self.run_ocy("forget", stdin="y\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Forgot this folder", r.stderr)
-        self.assertIn(str(self.folder()), r.stderr)
+        self.assertIn("as if it was never an ocy project", r.stdout)
         self.assertFalse(self.folder().exists())
         self.assertFalse((self.home / ".local/share/ocy" / f"{self.slug()}.preset").exists())
         self.assertFalse((self.home / ".local/share/ocy" / f"{self.slug()}.lock").exists())
