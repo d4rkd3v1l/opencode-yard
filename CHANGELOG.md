@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
+
+### Breaking
+
+- OpenCode flags and arguments must follow `--` (`ocy -- -c`). Unknown flags
+  before `--` are rejected instead of starting a passthrough.
 
 ### Added
 
@@ -13,8 +18,6 @@
 
 ### Changed
 
-- OpenCode flags and arguments must follow `--` (`ocy -- -c`). Unknown flags
-  before `--` are rejected instead of starting a passthrough.
 - Output is coloured on a terminal: `ocy paths` section headers and diff headers
   are bold, added diff lines green and removed ones red. `INFO:`, `WARNING:` and
   `ERROR:` keep their colours; prompts, paths and other data stay plain.
