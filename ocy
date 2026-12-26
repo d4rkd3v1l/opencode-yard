@@ -11,6 +11,7 @@
   ocy -c ...           OpenCode's flags (e.g. -c to resume); '--' forces the split
   ocy --dry-run ...    print the container command instead of running it (plain ocy only)
   ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
+  ocy -N ...           allow nested rootless Podman (weaker hardening)
 
 Layers: template (shipped) -> preset (yours, on the host) -> project settings (per folder).
 
@@ -132,6 +133,7 @@ def parse(argv):
     p = argparse.ArgumentParser(prog="ocy", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="print the command and exit; no side effects")
     p.add_argument("-f", "--force", action="store_true", help="allow mounting outside $HOME or in dot-directories")
+    p.add_argument("-N", "--nested-containers", action="store_true", help="allow nested rootless Podman (weaker hardening)")
     sub = p.add_subparsers(dest="command")
     sub.add_parser("shell", help="open sh inside this folder's running session")
     sub.add_parser("kill", help="remove this folder's container, proxy and network, running or stale")
@@ -562,7 +564,7 @@ def settings_command(args, cwd):
 
 def display_path(path):
     try:
-        return f"~/{path.relative_to(Path.home())}"
+        return f"~/{path.resolve().relative_to(Path.home().resolve())}"
     except ValueError:
         return str(path)
 
@@ -632,8 +634,9 @@ def image_tag(name, context, salt=""):
     return f"{name}:{digest.hexdigest()[:12]}"
 
 
-def opencode_image():
-    return image_tag(OPENCODE_IMAGE, IMAGES / "opencode", OPENCODE_VERSION + OPENCODE_DIGEST)
+def opencode_image(nested=False):
+    salt = OPENCODE_VERSION + OPENCODE_DIGEST + ("-nested" if nested else "")
+    return image_tag(OPENCODE_IMAGE, IMAGES / "opencode", salt)
 
 
 def proxy_image():
@@ -648,10 +651,11 @@ def build_if_missing(tag, context, build_args=()):
         die(f"Image {tag} build failed.")
 
 
-def ensure_image():
-    build_if_missing(opencode_image(), IMAGES / "opencode", [
+def ensure_image(nested=False):
+    build_if_missing(opencode_image(nested), IMAGES / "opencode", [
         "--build-arg", f"OPENCODE_VERSION={OPENCODE_VERSION}",
         "--build-arg", f"OPENCODE_DIGEST={OPENCODE_DIGEST}",
+        "--build-arg", f"NESTED_CONTAINERS={1 if nested else 0}",
     ])
 
 
@@ -741,9 +745,9 @@ def env_file_args():
     return ["--env-file", str(ENV_FILE)]
 
 
-def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None, opencode_args=()):
+def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None, opencode_args=(), nested=False):
     entry = ["--entrypoint", "/usr/local/bin/opencode"]
-    tail = [opencode_image(), *opencode_args]
+    tail = [opencode_image(nested), *opencode_args]
     if forward:
         # Each forward binds a loopback port the agent's NO_PROXY sends straight to
         # socat; socat reaches the allowlisted target through the proxy.
@@ -754,18 +758,34 @@ def agent_command(cwd, slug, name, preset_name, net, forward=(), proxy_ip=None, 
         )
         entry = ["--entrypoint", "/bin/sh"]
         # `$@` forwards the OpenCode flags that follow the script's `$0`.
-        tail = [opencode_image(), "-c", script + 'exec "$0" "$@"', "/usr/local/bin/opencode", *opencode_args]
+        tail = [opencode_image(nested), "-c", script + 'exec "$0" "$@"', "/usr/local/bin/opencode", *opencode_args]
+    if nested:
+        # newuidmap/newgidmap use file capabilities and a non-root agent uid;
+        # nested Podman also needs chroot/sethostname and SELinux mounts (/proc).
+        # Keep /proc unmasked so a child userns may mount a full /proc.
+        identity = ["--user", "1000:1000", "--userns", "keep-id:uid=1000,gid=1000"]
+        security = [
+            "--cap-add=SETUID", "--cap-add=SETGID",
+            "--security-opt=label=disable", "--security-opt=seccomp=unconfined",
+            "--security-opt=unmask=/proc/*",
+        ]
+        nested_env = ["-e", "HOME=/root", "-e", "USER=agent"]
+    else:
+        identity = []
+        security = ["--security-opt=no-new-privileges"]
+        nested_env = []
     return [
-        "podman", "run", "--rm", "--init", "--name", name, *tty_flags(),
+        "podman", "run", "--rm", "--init", "--name", name, *identity, *tty_flags(),
         "--read-only",
         "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
+        *security,
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
         "-v", f"{cwd}:/workspace:z",
         "-w", "/workspace",
         "-e", f"OCY_PRESET={preset_name}",
         *env_file_args(),
         *net,
+        *nested_env,
         "-v", f"{settings_dir(slug) / 'home'}:/root:z",
         "-v", f"{settings_dir(slug) / 'managed.json'}:/etc/opencode/opencode.json:ro,z",
         *entry,
@@ -891,7 +911,7 @@ def main():
         policy = read_policy(settings_dir(slug) / "ocy.toml")
         if read_policy(preset / "ocy.toml")["network"] != policy["network"]:
             warn(f"Project settings use network {policy['network']}, but preset {preset.name} does not. Run 'ocy settings diff'.")
-        ensure_image()
+        ensure_image(args.nested_containers)
     proxied = needs_proxy(policy)
     detail = f" - network: {policy['network']}"
     if policy["upstream"]:
@@ -899,14 +919,14 @@ def main():
     info(f"Preset: {preset.name}{detail}.")
 
     if args.dry_run:
-        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, proxied, "PROXY_IP"), policy["forward"], "PROXY_IP", args.opencode)))
+        print(shlex.join(agent_command(cwd, slug, name, preset.name, network_args(slug, proxied, "PROXY_IP"), policy["forward"], "PROXY_IP", args.opencode, args.nested_containers)))
         return
     if not proxied:
         proxy_config_path(slug).unlink(missing_ok=True)
-        sys.exit(run(agent_command(cwd, slug, name, preset.name, [], policy["forward"], None, args.opencode)))
+        sys.exit(run(agent_command(cwd, slug, name, preset.name, [], policy["forward"], None, args.opencode, args.nested_containers)))
     try:
         proxy_ip = start_isolation(slug, policy)
-        rc = run(agent_command(cwd, slug, name, preset.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip, args.opencode))
+        rc = run(agent_command(cwd, slug, name, preset.name, network_args(slug, True, proxy_ip), policy["forward"], proxy_ip, args.opencode, args.nested_containers))
     finally:
         remove_isolation(slug)
     sys.exit(rc)

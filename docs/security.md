@@ -14,6 +14,50 @@ summary in the README.
 - The agent can write `.git/config` and `.git/hooks`. Review them before running
   git on the host.
 
+## Nested containers
+
+`-N`/`--nested-containers` is opt-in for one session. It runs the agent as uid
+1000 with `--userns=keep-id:uid=1000,gid=1000` and a separate image variant
+containing rootless Podman, configured with the `vfs` storage driver.
+
+- To make `newuidmap`/`newgidmap` work, `no-new-privileges` is dropped and
+  `SETUID`/`SETGID` are kept in the capability bounding set. Other capabilities
+  stay dropped. Any setuid or file-capability binary in the image can gain those
+  two capabilities inside the outer user namespace; the image only installs
+  them for the uid-mapping helpers.
+- Outer SELinux labeling and seccomp filtering are disabled for the session
+  (`label=disable`, `seccomp=unconfined`). `container_t` blocks nested Podman
+  from mounting `/proc` and `/dev/pts`, and the default seccomp profile blocks
+  `chroot`, `sethostname` and `setns` without extra capabilities. This removes
+  SELinux and seccomp confinement from the agent and all nested containers; the
+  remaining boundaries are the rootless user namespace, the dropped capability
+  set, the read-only outer root, bind mounts and the network view.
+- The outer container's `/proc` is unmasked (`unmask=/proc/*`, not `ALL`).
+  Newer kernels refuse a proc mount in a child user namespace when the visible
+  outer mount has locked child mounts such as the default masked/read-only
+  `/proc` paths. Without this, nested Podman's runtime fails with `mount proc:
+  Operation not permitted`. The outer `/proc` paths normally masked or made
+  read-only are no longer blocked by those mounts (for example `kcore`, `keys`,
+  `interrupts` and `sysctl` entries); normal kernel permission checks still
+  apply, and the usual `/sys` masks and read-only cgroup mount stay in place.
+- The agent can create child user and mount namespaces and run arbitrary nested
+  containers. It stays inside the outer rootless user namespace and the mounted
+  filesystem view: no host root, no host Podman socket, no new host mounts.
+- Nested Podman defaults to `netns = "host"`, so nested containers share the
+  outer container's network view and are not isolated from each other or from
+  listeners inside the outer container. `isolated` and proxied modes still have
+  no route past the folder's proxy; pass the proxy environment to nested
+  containers explicitly or they fail closed. In `open` mode they can reach the
+  same host network services as the outer container.
+- Nested image and container storage lives in the outer container's `/tmp`
+  tmpfs (1 GiB), so it disappears with the session and large images can exhaust
+  `/tmp`. It is kept off mounted host shares, where the `vfs` driver cannot
+  unpack layers in a user namespace. Inner containers can mask paths in their
+  own child mount namespaces, so the read-only outer root is not a hard
+  in-container boundary once `-N` is enabled.
+- Ports published by nested containers bind inside the outer container, not on
+  the host.
+
 ## Network
 
 - Projects whose settings use `network = "isolated"` or `network = "open"` with
@@ -85,3 +129,6 @@ features. Tool denies are best-effort: shell can still reach allowlisted hosts.
 - Folder and env-file secrets are readable by the agent.
 - Plain HTTP to allowlisted hosts is forwarded unencrypted.
 - TLS inspection is not supported.
+- With `-N`, nested containers share the host kernel and add Podman, crun,
+  pasta and user-namespace attack surface; nested images can also consume host
+  disk without a quota.

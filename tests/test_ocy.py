@@ -549,8 +549,51 @@ class Podman(unittest.TestCase):
         r = self.run_preset("open", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("OCY_PRESET=open", r.stdout)
+        self.assertIn(ocy.opencode_image(False), r.stdout)
         self.assertNotIn("ocy-" + self.slug() + "-proxy", r.stdout)
         self.assertNotIn("HTTPS_PROXY", r.stdout)
+
+    def test_default_command_stays_hardened(self):
+        r = self.run_preset("open", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--cap-drop=ALL --security-opt=no-new-privileges", r.stdout)
+        self.assertNotIn("--cap-add", r.stdout)
+        self.assertNotIn("--userns", r.stdout)
+        self.assertNotIn("--user ", r.stdout)
+        self.assertNotIn("seccomp=unconfined", r.stdout)
+        self.assertNotIn("label=disable", r.stdout)
+        self.assertNotIn("unmask=", r.stdout)
+
+    def test_nested_command_keeps_outer_boundary_and_enables_podman(self):
+        r = self.run_preset("isolated", "--dry-run", "-N")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--user 1000:1000", r.stdout)
+        self.assertIn("--userns keep-id:uid=1000,gid=1000", r.stdout)
+        self.assertIn("--read-only --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID", r.stdout)
+        self.assertIn("--security-opt=label=disable", r.stdout)
+        self.assertIn("--security-opt=seccomp=unconfined", r.stdout)
+        self.assertIn("--security-opt=unmask=/proc/*", shlex.split(r.stdout))
+        self.assertNotIn("no-new-privileges", r.stdout)
+        self.assertIn("HOME=/root", r.stdout)
+        self.assertIn("USER=agent", r.stdout)
+        self.assertIn(f"--network ocy-{self.slug()}", r.stdout)
+        self.assertIn("HTTPS_PROXY=http://PROXY_IP:8888", r.stdout)
+        self.assertIn(ocy.opencode_image(True), r.stdout)
+        self.assertNotIn("-N", shlex.split(r.stdout))
+
+    def test_long_nested_flag_is_not_passed_to_opencode(self):
+        r = self.run_preset("open", "--dry-run", "--nested-containers")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--cap-add=SETUID", r.stdout)
+        self.assertEqual(shlex.split(r.stdout)[-1], ocy.opencode_image(True))
+
+    def test_nested_image_build_requests_podman(self):
+        run = mock.Mock(side_effect=[mock.Mock(returncode=1), mock.Mock(returncode=0)])
+        with mock.patch.object(ocy.subprocess, "run", run):
+            quiet(ocy.ensure_image, True)
+        build = run.call_args_list[1][0][0]
+        self.assertIn("NESTED_CONTAINERS=1", build)
+        self.assertIn(ocy.opencode_image(True), build)
 
     def test_isolated_command_uses_network_and_managed_rules(self):
         r = self.run_preset("isolated", "--dry-run")

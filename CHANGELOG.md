@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- `-N`/`--nested-containers` opts a session into running rootless Podman inside
+  the container. It uses a separate image variant, keeps `SETUID`/`SETGID`,
+  drops `no-new-privileges` so `newuidmap`/`newgidmap` work, disables outer
+  SELinux labeling and seccomp filtering, unmasks the outer `/proc` so inner
+  Podman can mount `/proc` on newer kernels, stores `vfs` images in `/tmp`, and
+  gives nested containers the outer network view. The default mode is unchanged.
+
 ### Changed
 
 - Output is coloured on a terminal: `ocy paths` section headers and diff headers

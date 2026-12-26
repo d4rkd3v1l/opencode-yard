@@ -31,10 +31,12 @@ ocy kill               # remove this folder's container, proxy and network
 ocy forget             # delete ocy's data for this folder (asks first)
 ocy paths              # every path ocy uses for this folder
 ocy --dry-run          # print the container command only
+ocy -N                 # allow nested rootless Podman in this session (less isolated)
 ```
 
-`ocy`'s own flags (`--dry-run`, `-f`) must come before OpenCode's, because the
-first flag `ocy` does not recognise starts the passthrough.
+`ocy`'s own flags (`--dry-run`, `-f`, `-N`/`--nested-containers`) must come
+before OpenCode's, because the first flag `ocy` does not recognise starts the
+passthrough.
 
 One session runs per folder. If `ocy` finds an existing container, a session is
 still running or a killed one left it behind; `ocy kill` removes it.
@@ -114,7 +116,10 @@ OpenCode 2.6.6 sends no telemetry by default; leave
 
 ## Security model
 
-- The container is read-only, drops all capabilities and cannot gain privileges.
+- By default the container is read-only, drops all capabilities and cannot gain
+  privileges. With `-N`/`--nested-containers` it keeps `SETUID` and `SETGID`,
+  disables SELinux labeling and seccomp filtering, and unmasks the outer `/proc`
+  so rootless Podman can run inside; see [docs/security.md](docs/security.md).
 - Only the folder, a per-folder `home` and `/tmp` are writable.
 - **Network is the only hard boundary: `network = "isolated"`, or `network =
   "open"` with an `[upstream]` set.** The agent reaches only the folder's proxy.
