@@ -632,13 +632,15 @@ class Podman(unittest.TestCase):
         self.assertIn("--entrypoint /usr/local/bin/opencode", r.stdout)
         self.assertNotIn("socat", r.stdout)
 
-    def test_unknown_flags_are_passed_to_opencode(self):
-        r = self.run_preset("open", "--dry-run", "-c")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(shlex.split(r.stdout)[-1], "-c")
+    def test_unknown_flags_before_double_dash_are_rejected(self):
+        for args in (("-c",), ("-s", "ses_4f2a1c"), ("-N", "-c")):
+            r = self.run_preset("open", *args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("put OpenCode options after '--'", r.stderr)
+        self.assertEqual(self.podman_lines(), [])
 
-    def test_flags_with_values_are_passed_to_opencode(self):
-        r = self.run_preset("open", "--dry-run", "-s", "ses_4f2a1c")
+    def test_flags_with_values_are_passed_to_opencode_after_double_dash(self):
+        r = self.run_preset("open", "--dry-run", "--", "-s", "ses_4f2a1c")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(shlex.split(r.stdout)[-2:], ["-s", "ses_4f2a1c"])
 
@@ -646,6 +648,12 @@ class Podman(unittest.TestCase):
         r = self.run_preset("open", "--dry-run", "--", "-c", "--auto")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(shlex.split(r.stdout)[-2:], ["-c", "--auto"])
+
+    def test_duplicate_ocy_flags_after_double_dash_go_to_opencode(self):
+        r = self.run_preset("open", "--dry-run", "--", "-N", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(shlex.split(r.stdout)[-2:], ["-N", "--dry-run"])
+        self.assertNotIn("--userns", r.stdout)
 
     def test_passthrough_reaches_the_forward_wrapper(self):
         self.run_preset("isolated")

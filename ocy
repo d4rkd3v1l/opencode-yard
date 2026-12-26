@@ -8,8 +8,8 @@
   ocy paths            every path ocy uses for this folder
   ocy preset show|list|set <name>|diff <name>|reset <name>
   ocy settings diff|reset
-  ocy -c ...           OpenCode's flags (e.g. -c to resume); '--' forces the split
-  ocy --dry-run ...    print the container command instead of running it (plain ocy only)
+  ocy -- -c ...        pass OpenCode's flags/args after '--' (e.g. -c to resume)
+  ocy --dry-run        print the container command instead of running it (plain ocy only)
   ocy -f ...           allow mounting paths outside $HOME or in dot-directories (warns)
   ocy -N ...           allow nested rootless Podman (weaker hardening)
 
@@ -119,13 +119,11 @@ def die(msg):
     sys.exit(1)
 
 
-def split_passthrough(argv, known):
-    """ocy's flags come first: the first flag it does not know, or `--`, starts OpenCode's."""
-    for i, arg in enumerate(argv):
-        if arg == "--":
-            return argv[:i], argv[i + 1:]
-        if arg.startswith("-") and arg not in known:
-            return argv[:i], argv[i:]
+def split_passthrough(argv):
+    """ocy's args come before `--`; everything after it goes to OpenCode."""
+    if "--" in argv:
+        i = argv.index("--")
+        return argv[:i], argv[i + 1:]
     return argv, []
 
 
@@ -151,7 +149,14 @@ def parse(argv):
     settings_sub.add_parser("diff", help="show what reset would change")
     settings_sub.add_parser("reset", help="copy the preset back over this folder's settings (asks first)")
     known = {flag for action in p._actions for flag in action.option_strings}  # ocy's own, plus -h
-    left, opencode = split_passthrough(argv, known)
+    left, opencode = split_passthrough(argv)
+    commands = {"shell", "kill", "forget", "paths", "preset", "settings"}
+    if "--" not in argv:
+        for arg in left:
+            if arg in commands:
+                break
+            if arg.startswith("-") and arg not in known:
+                p.error(f"unrecognized option: {arg} (put OpenCode options after '--')")
     args = p.parse_args(left)
     if opencode and args.command is not None:
         p.error(f"ocy {args.command} takes no OpenCode flags: {' '.join(opencode)}")
