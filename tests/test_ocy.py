@@ -595,6 +595,31 @@ class Podman(unittest.TestCase):
         self.assertIn("NESTED_CONTAINERS=1", build)
         self.assertIn(ocy.opencode_image(True), build)
 
+    def test_podman_args_are_passed_to_podman_before_the_image(self):
+        r = self.run_preset(
+            "open", "--dry-run",
+            "--podman-arg=--device=/dev/kvm --group-add=keep-groups",
+            "--podman-arg=--device=/dev/bus/usb",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmd = shlex.split(r.stdout)
+        i = cmd.index("--device=/dev/kvm")
+        self.assertEqual(cmd[i:i + 3], ["--device=/dev/kvm", "--group-add=keep-groups", "--device=/dev/bus/usb"])
+        self.assertEqual(cmd[-1], ocy.opencode_image(False))
+
+    def test_podman_args_stay_out_of_opencode_args(self):
+        r = self.run_preset("open", "--dry-run", "--podman-arg=--device=/dev/kvm", "--", "-c")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmd = shlex.split(r.stdout)
+        self.assertLess(cmd.index("--device=/dev/kvm"), cmd.index(ocy.opencode_image(False)))
+        self.assertEqual(cmd[-1], "-c")
+
+    def test_podman_arg_is_rejected_with_a_subcommand(self):
+        r = self.run_ocy("--podman-arg=--device=/dev/kvm", "shell")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("only works with plain ocy", r.stderr)
+        self.assertEqual(self.podman_lines(), [])
+
     def test_isolated_command_uses_network_and_managed_rules(self):
         r = self.run_preset("isolated", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)

@@ -32,7 +32,19 @@ ocy forget             # delete ocy's data for this folder (asks first)
 ocy paths              # every path ocy uses for this folder
 ocy --dry-run          # print the container command only
 ocy -N                 # allow nested rootless Podman in this session (less isolated)
+ocy --podman-arg=ARG   # extra podman run argument, repeatable (less isolated)
 ```
+
+`--podman-arg` passes raw arguments to `podman run` for the agent container,
+after ocy's own arguments and before the image. The value is split like a shell
+command line and can be repeated, for example to give the container a device:
+
+```sh
+ocy --podman-arg='--device=/dev/kvm --group-add=keep-groups'
+```
+
+It can remove any boundary (including `--privileged` and `--network=host`); see
+[docs/security.md](docs/security.md). Only plain `ocy` takes it.
 
 `ocy`'s own flags and subcommands go before `--`; everything after `--` goes
 to OpenCode untouched (`ocy -N -- -c`). Unknown flags before `--` are rejected.
@@ -126,6 +138,8 @@ OpenCode 2.6.6 sends no telemetry by default; leave
   `host` or `host:port` pairs. Open with an upstream allows every destination.
   Other folders' containers are unreachable.
 - Projects with `network = "open"` and no `[upstream]` have full network access.
+- `--podman-arg` adds raw `podman run` flags and can remove any boundary above,
+  including capabilities, root filesystem, devices and network.
 - `managed.json` rules are guardrails, not a boundary. The isolated preset also
   blocks pairing and remote tunnels and disables web fetch and search.
 - The agent can read anything in the folder, including `.env` files and tokens

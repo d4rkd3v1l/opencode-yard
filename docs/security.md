@@ -14,6 +14,19 @@ summary in the README.
 - The agent can write `.git/config` and `.git/hooks`. Review them before running
   git on the host.
 
+## Podman passthrough
+
+`--podman-arg` adds raw arguments to `podman run` after ocy's own arguments and
+before the image. It is repeatable and each value is shell-split. It can add
+devices, capabilities, mounts or security options, override ocy's flags (last
+one wins), or remove every boundary in this document with `--privileged`,
+`--network=host` or a read-write root filesystem. It is an escape hatch for one
+session, not a preset, and works only with plain `ocy`.
+
+For example, exposing `/dev/kvm` on a rootless install usually needs the host
+user in the `kvm` group and `--group-add=keep-groups` to keep that group inside
+the container. This passes the device; it does not install QEMU in the image.
+
 ## Nested containers
 
 `-N`/`--nested-containers` is opt-in for one session. It runs the agent as uid

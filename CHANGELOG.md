@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `--podman-arg` passes raw, shell-quoted `podman run` arguments to the agent
+  container for one session. It is repeatable and can remove any boundary, so
+  it covers devices such as `/dev/kvm` and USB passthrough without ocy knowing
+  about them.
+
 ## 0.7.0
 
 ### Breaking
