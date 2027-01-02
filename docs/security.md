@@ -127,7 +127,7 @@ features. Tool denies are best-effort: shell can still reach allowlisted hosts.
 
 `OPENCODE_DISABLE_AUTOUPDATE=1` is the reliable update switch. `"update":
 "disable"` in the folder's `opencode.json` also works, but the copy in
-`managed.json` is not read by the CLI updater in 2.6.6.
+`managed.json` is not read by the CLI updater in 2.7.0.
 
 ## Known limits
 

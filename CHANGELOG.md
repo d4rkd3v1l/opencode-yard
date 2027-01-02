@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1
+
+### Changed
+
+- OpenCode 2.7.0 (was 2.6.6). The new pin rebuilds the image on the next start;
+  the old image stays in Podman until you remove it.
+
 ## 0.8.0
 
 ### Added
